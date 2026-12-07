@@ -110,11 +110,11 @@ h1, h2, h3, h4, h5, h6 {
   scrollbar-width: none;
 }
 
-/* Smooth globally applied theme transitions */
-*, *::before, *::after {
-  transition-property: background-color, border-color, text-decoration-color, fill, stroke;
+/* Scoped smooth theme transitions (avoids universal * repaint overhead on mobile) */
+body, header, nav, aside, main, button, a, input, select, textarea {
+  transition-property: background-color, border-color, color;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  transition-duration: 200ms;
+  transition-duration: 180ms;
 }
 
 /* Glassmorphism Standard Utility Classes */

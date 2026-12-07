@@ -32,6 +32,9 @@ export const store = reactive({
   activeDocumentFolderId: null,
   notifications: [],
   toasts: [],
+  confirmDialog: null,
+  _confirmResolver: null,
+  isLoadingData: false,
   messages: [],
   emailQueue: [],
   batchedEmails: [],
@@ -130,6 +133,31 @@ export const store = reactive({
   closeTaskInspector() {
     this.isInspectorOpen = false
     this.activeInspectorTaskId = null
+  },
+
+  askConfirm(options = {}) {
+    const opts = typeof options === 'string'
+      ? { message: options }
+      : options
+    return new Promise((resolve) => {
+      this._confirmResolver = resolve
+      this.confirmDialog = {
+        title: opts.title || 'تأكيد العملية',
+        message: opts.message || 'هل أنت متأكد من المتابعة؟',
+        confirmText: opts.confirmText || 'تأكيد',
+        cancelText: opts.cancelText || 'إلغاء',
+        variant: opts.variant || 'danger'
+      }
+    })
+  },
+
+  resolveConfirm(result) {
+    const resolver = this._confirmResolver
+    this.confirmDialog = null
+    this._confirmResolver = null
+    if (typeof resolver === 'function') {
+      resolver(Boolean(result))
+    }
   },
 
   // Check role permissions helper
@@ -694,7 +722,7 @@ export const store = reactive({
   // Impersonate User Methods (الدخول كـ مستخدم آخر)
   async impersonateUser(userId) {
     if (!this.hasPermission('manage-users')) {
-      alert('غير مصرح لك بمحاكاة الدخول كـ مستخدمين آخرين.')
+      this.toastError('غير مصرح لك بمحاكاة الدخول كـ مستخدمين آخرين.')
       return false
     }
 
@@ -720,12 +748,12 @@ export const store = reactive({
         return true
       } else {
         const err = await res.json()
-        alert(err.message || 'فشل تسجيل الدخول كـ هذا المستخدم')
+        this.toastError(err.message || 'فشل تسجيل الدخول كـ هذا المستخدم')
         return false
       }
     } catch (e) {
       console.error('خطأ أثناء محاكاة المستخدم', e)
-      alert('حدث خطأ أثناء الاتصال بالسيرفر')
+      this.toastError('حدث خطأ أثناء الاتصال بالسيرفر')
       return false
     }
   },
@@ -788,7 +816,7 @@ export const store = reactive({
   // Create Project
   async createProject(name, description, projectTemplateId = null, memberIds = [], categoryId = null) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بإنشاء مشاريع.")
+      this.toastError("غير مصرح لك بإنشاء مشاريع.")
       return
     }
 
@@ -822,7 +850,7 @@ export const store = reactive({
   // Update Project
   async updateProject(id, name, description, memberIds = [], categoryId = undefined) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بتعديل المشاريع.")
+      this.toastError("غير مصرح لك بتعديل المشاريع.")
       return false
     }
 
@@ -1196,7 +1224,7 @@ export const store = reactive({
     if (!trimmed) return
 
     if ((project.statuses || []).includes(trimmed)) {
-      alert('هذه الحالة موجودة بالفعل في المشروع.')
+      this.toastError('هذه الحالة موجودة بالفعل في المشروع.')
       return
     }
 
@@ -1228,7 +1256,7 @@ export const store = reactive({
 
     const updatedStatuses = (project.statuses || []).filter(s => s !== statusToDelete)
     if (updatedStatuses.length === 0) {
-      alert('يجب أن يحتوي المشروع على حالة واحدة على الأقل.')
+      this.toastError('يجب أن يحتوي المشروع على حالة واحدة على الأقل.')
       return
     }
 
@@ -1246,7 +1274,7 @@ export const store = reactive({
   // Soft Delete Project
   async deleteProject(id) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بحذف المشاريع.")
+      this.toastError("غير مصرح لك بحذف المشاريع.")
       return
     }
 
@@ -1283,7 +1311,7 @@ export const store = reactive({
   // Restore Project
   async restoreProject(id) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك باستعادة المشاريع.")
+      this.toastError("غير مصرح لك باستعادة المشاريع.")
       return
     }
 
@@ -1309,7 +1337,7 @@ export const store = reactive({
   // Create Task
   async createTask(title, description, status, startDate, deadline, customFieldsObj = {}) {
     if (!this.hasPermission('manage-tasks')) {
-      alert("غير مصرح لك بإنشاء مهام.")
+      this.toastError("غير مصرح لك بإنشاء مهام.")
       return
     }
 
@@ -1347,7 +1375,7 @@ export const store = reactive({
   // Update Task
   async updateTask(taskId, updates) {
     if (!this.hasPermission('manage-tasks')) {
-      alert("غير مصرح لك بتعديل المهام.")
+      this.toastError("غير مصرح لك بتعديل المهام.")
       return
     }
 
@@ -1392,7 +1420,7 @@ export const store = reactive({
   // Delete Task
   async deleteTask(taskId) {
     if (!this.hasPermission('manage-tasks')) {
-      alert("غير مصرح لك بحذف المهام.")
+      this.toastError("غير مصرح لك بحذف المهام.")
       return
     }
 
@@ -1416,7 +1444,7 @@ export const store = reactive({
   // Custom Fields Configurations
   async addCustomFieldToProject(projectId, name, type) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بإعداد الحقول المخصصة للمشروع.")
+      this.toastError("غير مصرح لك بإعداد الحقول المخصصة للمشروع.")
       return
     }
 
@@ -1436,7 +1464,7 @@ export const store = reactive({
 
   async removeCustomFieldFromProject(projectId, fieldId) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بحذف الحقول المخصصة للمشروع.")
+      this.toastError("غير مصرح لك بحذف الحقول المخصصة للمشروع.")
       return
     }
 
@@ -1794,7 +1822,7 @@ export const store = reactive({
   // Delete status custom trigger helper
   async deleteProjectStatus(projectId, status, fallbackStatus) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بتعديل إعدادات المشروع.")
+      this.toastError("غير مصرح لك بتعديل إعدادات المشروع.")
       return
     }
 
@@ -1809,7 +1837,7 @@ export const store = reactive({
         this.addNotification('حذف حالة', `تم إزالة الحالة "${status}" وتحديث مهام المشروع.`)
       } else {
         const data = await res.json()
-        alert(data.error || 'فشل حذف الحالة.')
+        this.toastError(data.error || 'فشل حذف الحالة.')
       }
     } catch (e) {
       console.error("خطأ في حذف الحالة", e)
@@ -1819,7 +1847,7 @@ export const store = reactive({
   // Add status custom trigger helper
   async addProjectStatus(projectId, status) {
     if (!this.hasPermission('manage-projects')) {
-      alert("غير مصرح لك بتعديل إعدادات المشروع.")
+      this.toastError("غير مصرح لك بتعديل إعدادات المشروع.")
       return
     }
 

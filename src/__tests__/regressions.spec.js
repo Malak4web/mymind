@@ -15,6 +15,7 @@ import { store } from '../store.js'
 describe('regressions', () => {
   beforeEach(() => {
     localStorage.clear()
+    window.location.hash = ''
     vi.restoreAllMocks()
     global.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve([]) })
 

@@ -305,14 +305,14 @@ describe('store.js State & Actions Unit Tests', () => {
 
   describe('6. Edge Cases & Error Handling', () => {
     it('actions should prevent execution if user lacks permission', async () => {
-      const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+      const toastSpy = vi.spyOn(store, 'toastError')
       store.currentUser = { role: { name: 'مشاهد', permissions: [] } }
 
       await store.createProject('غير مسموح', '')
-      expect(alertSpy).toHaveBeenCalledWith('غير مصرح لك بإنشاء مشاريع.')
+      expect(toastSpy).toHaveBeenCalledWith('غير مصرح لك بإنشاء مشاريع.')
 
       await store.createTask('غير مسموح', '', 'مكتمل', null, null)
-      expect(alertSpy).toHaveBeenCalledWith('غير مصرح لك بإنشاء مهام.')
+      expect(toastSpy).toHaveBeenCalledWith('غير مصرح لك بإنشاء مهام.')
     })
 
     it('addNotification() should handle network failure and fall back to local notification', async () => {

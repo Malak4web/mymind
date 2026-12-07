@@ -350,9 +350,15 @@ const closeStatsDrawer = () => {
   isStatsDrawerOpen.value = false
 }
 
-const confirmDeleteHabit = (habit, e) => {
+const confirmDeleteHabit = async (habit, e) => {
   if (e) e.stopPropagation()
-  if (confirm(`هل أنت تأكد من حذف عادة "${habit.title}"؟`)) {
+  const confirmed = await store.askConfirm({
+    title: 'حذف عادة',
+    message: `هل أنت متأكد من حذف عادة "${habit.title}"؟`,
+    confirmText: 'حذف',
+    variant: 'danger'
+  })
+  if (confirmed) {
     store.deleteHabit(habit.id)
     if (activeHabitForStats.value?.id === habit.id) {
       isStatsDrawerOpen.value = false
@@ -466,16 +472,22 @@ const handleAddCategory = () => {
     newCategoryInput.value = ''
     triggerConfetti()
   } else {
-    alert('التصنيف موجود بالفعل!')
+    store.toastError('التصنيف موجود بالفعل!')
   }
 }
 
-const handleDeleteCategory = (cat) => {
+const handleDeleteCategory = async (cat) => {
   if (cat === 'عام') {
-    alert('لا يمكن حذف التصنيف الافتراضي (عام)!')
+    store.toastError('لا يمكن حذف التصنيف الافتراضي (عام)!')
     return
   }
-  if (confirm(`هل أنت تأكد من حذف التصنيف "${cat}"؟`)) {
+  const confirmed = await store.askConfirm({
+    title: 'حذف تصنيف',
+    message: `هل أنت متأكد من حذف التصنيف "${cat}"؟`,
+    confirmText: 'حذف',
+    variant: 'danger'
+  })
+  if (confirmed) {
     store.deleteDailyTaskCategory(cat)
   }
 }
@@ -568,6 +580,19 @@ const handleDailyTaskDrop = async (event, targetTask) => {
 const handleDailyTaskDragEnd = () => {
   draggedDailyTaskId.value = null
   dragOverDailyTaskId.value = null
+}
+
+// Touch-friendly Up/Down reorder helper for mobile devices
+const moveDailyTaskByOffset = async (taskId, delta) => {
+  const visibleIds = filteredDailyTasks.value.map(t => t.id)
+  const idx = visibleIds.findIndex(id => String(id) === String(taskId))
+  const targetIdx = idx + delta
+  if (idx === -1 || targetIdx < 0 || targetIdx >= visibleIds.length) return
+
+  const reordered = [...visibleIds]
+  const [moved] = reordered.splice(idx, 1)
+  reordered.splice(targetIdx, 0, moved)
+  await store.reorderDailyTasks(reordered)
 }
 
 // Edit & Note Modal State for Daily Tasks
@@ -705,7 +730,7 @@ const handleSaveReminder = async () => {
   if (!activeReminderTask.value) return
   const { date, time, repeat } = reminderForm.value
   if (!date || !time) {
-    alert('يرجى تحديد التاريخ والوقت للتذكير')
+    store.toastError('يرجى تحديد التاريخ والوقت للتذكير')
     return
   }
 
@@ -1977,6 +2002,22 @@ const handleDeleteDailyNote = (noteId) => {
 
           <!-- Right side: Actions -->
           <div class="flex items-center gap-1 shrink-0">
+            <!-- Mobile Touch Reorder Up/Down Buttons -->
+            <div class="flex sm:hidden flex-col gap-0.5">
+              <button
+                @click.stop="moveDailyTaskByOffset(task.id, -1)"
+                type="button"
+                class="w-7 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-violet-600 flex items-center justify-center text-[10px] font-bold cursor-pointer"
+                title="نقل لأعلى" aria-label="نقل لأعلى"
+              >▲</button>
+              <button
+                @click.stop="moveDailyTaskByOffset(task.id, 1)"
+                type="button"
+                class="w-7 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-violet-600 flex items-center justify-center text-[10px] font-bold cursor-pointer"
+                title="نقل لأسفل" aria-label="نقل لأسفل"
+              >▼</button>
+            </div>
+
             <!-- Edit & Note Button -->
             <button
               @click.stop="openEditDailyTaskModal(task)"

@@ -1,27 +1,32 @@
 <script setup>
 import { store } from './store'
-import { computed, onMounted, onUnmounted, watch, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, watch, ref } from 'vue'
 
-// Import components
+// Core eagerly loaded shell components
 import ProjectPanel from './components/ProjectPanel.vue'
 import NotificationCenter from './components/NotificationCenter.vue'
 import TaskModal from './components/TaskModal.vue'
 import TaskBoard from './components/TaskBoard.vue'
 import TaskList from './components/TaskList.vue'
-import TaskCalendar from './components/TaskCalendar.vue'
-import ProjectDocuments from './components/ProjectDocuments.vue'
 import Login from './components/Login.vue'
-import Settings from './components/Settings.vue'
-import DailyRoutines from './components/DailyRoutines.vue'
-import HabitDetail from './components/HabitDetail.vue'
 import MobileBottomNav from './components/MobileBottomNav.vue'
 import QuickInspector from './components/QuickInspector.vue'
 import ToastHost from './components/ToastHost.vue'
-import SocialMediaBoard from './components/SocialMediaBoard.vue'
+import ConfirmModal from './components/ConfirmModal.vue'
+import ShortcutsModal from './components/ShortcutsModal.vue'
+
+// Code-split heavy views for faster initial load
+const TaskCalendar = defineAsyncComponent(() => import('./components/TaskCalendar.vue'))
+const ProjectDocuments = defineAsyncComponent(() => import('./components/ProjectDocuments.vue'))
+const Settings = defineAsyncComponent(() => import('./components/Settings.vue'))
+const DailyRoutines = defineAsyncComponent(() => import('./components/DailyRoutines.vue'))
+const HabitDetail = defineAsyncComponent(() => import('./components/HabitDetail.vue'))
+const SocialMediaBoard = defineAsyncComponent(() => import('./components/SocialMediaBoard.vue'))
 
 const activeHabitId = ref(null)
 const showMobileProjectsSheet = ref(false)
 const showMobileMoreSheet = ref(false)
+const isShortcutsModalOpen = ref(false)
 
 // Quick Search Modal state (Ctrl+K)
 const isQuickSearchOpen = ref(false)
@@ -67,12 +72,32 @@ const handleUserMenuLogout = () => {
 }
 
 const handleGlobalKeyDown = (e) => {
+  const tag = e.target?.tagName?.toLowerCase()
+  const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable
+
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
     isQuickSearchOpen.value = !isQuickSearchOpen.value
   } else if (e.key === 'Escape') {
     if (isQuickSearchOpen.value) isQuickSearchOpen.value = false
     if (isUserMenuOpen.value) isUserMenuOpen.value = false
+    if (isShortcutsModalOpen.value) isShortcutsModalOpen.value = false
+    if (store.isFocusMode) store.isFocusMode = false
+  } else if (!isTyping && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === '?') {
+      e.preventDefault()
+      isShortcutsModalOpen.value = !isShortcutsModalOpen.value
+    } else if (e.key === '1') {
+      setView('kanban')
+    } else if (e.key === '2') {
+      setView('list')
+    } else if (e.key === '3') {
+      setView('calendar')
+    } else if (e.key === '4') {
+      setView('routines')
+    } else if (e.key === '5') {
+      setView('social')
+    }
   }
 }
 
@@ -321,10 +346,12 @@ watch(() => store.projects.length, (newLen) => {
             </svg>
           </button>
 
-          <!-- Brand Mark -->
+          <!-- Brand Mark (Unified SVG with Mobile) -->
           <div class="flex items-center gap-2 shrink-0 select-none">
-            <div class="w-7 h-7 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-600 text-white flex items-center justify-center text-xs shadow-xs shadow-violet-500/20 font-black">
-              🧠
+            <div class="w-7 h-7 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-xs shadow-violet-500/20">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
+              </svg>
             </div>
             <span class="font-black text-sm lg:text-base tracking-tight text-slate-900 dark:text-white">عقلي</span>
           </div>
@@ -595,6 +622,17 @@ watch(() => store.projects.length, (newLen) => {
                 <!-- Section 2: System Settings -->
                 <div class="space-y-1 mb-2">
                   <button 
+                    @click="isShortcutsModalOpen = true; isUserMenuOpen = false"
+                    class="w-full px-3 py-2 rounded-xl text-right text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between transition cursor-pointer"
+                  >
+                    <div class="flex items-center gap-2">
+                      <span class="text-sm">⌨️</span>
+                      <span>اختصارات الكيبورد</span>
+                    </div>
+                    <kbd class="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono">?</kbd>
+                  </button>
+
+                  <button 
                     @click="handleOpenSettings"
                     class="w-full px-3 py-2 rounded-xl text-right text-xs font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between transition cursor-pointer"
                   >
@@ -649,18 +687,33 @@ watch(() => store.projects.length, (newLen) => {
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
           </svg>
           <span class="truncate min-w-0 text-center">
-            {{ store.activeView === 'social' ? 'السوشيال ميديا' : (activeProject?.name || store.activeProject?.name || 'جميع المشاريع') }}
+            {{
+              store.activeView === 'social' ? 'السوشيال ميديا' :
+              store.activeView === 'routines' ? 'يومياتي والعادات' :
+              store.activeView === 'settings' ? 'الإعدادات' :
+              (activeProject?.name || store.activeProject?.name || 'جميع المشاريع')
+            }}
           </span>
           <svg xmlns="http://www.w3.org/2000/svg" class="h-3 w-3 text-violet-400 shrink-0 opacity-80" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
           </svg>
         </button>
 
-        <!-- Left: Quick Actions (Create Task/Post, Notifications & Settings) -->
-        <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <!-- Left: Quick Actions (Search, Create Task/Post, Notifications) -->
+        <div class="flex items-center gap-1 shrink-0">
+          <button 
+            @click="isQuickSearchOpen = true"
+            class="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer shrink-0"
+            title="بحث سريع" aria-label="بحث سريع"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </button>
+
           <button 
             @click="triggerQuickCreate"
-            class="h-8.5 px-2 sm:px-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold text-xs rounded-xl shadow-md shadow-violet-500/20 active:scale-95 transition cursor-pointer flex items-center justify-center gap-1 shrink-0"
+            class="min-h-[44px] min-w-[44px] px-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold text-xs rounded-xl shadow-md shadow-violet-500/20 active:scale-95 transition cursor-pointer flex items-center justify-center gap-1 shrink-0"
             :title="store.activeView === 'social' ? 'إنشاء منشور جديد' : 'إضافة مهمة جديدة'"
             :aria-label="store.activeView === 'social' ? 'إنشاء منشور جديد' : 'إضافة مهمة جديدة'"
           >
@@ -670,25 +723,15 @@ watch(() => store.projects.length, (newLen) => {
 
           <button 
             @click="store.toggleNotificationDrawer()"
-            class="w-8.5 h-8.5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer relative shrink-0"
+            class="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer relative shrink-0"
             title="مركز الإشعارات" aria-label="مركز الإشعارات"
           >
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
             </svg>
-            <span v-if="unreadNotificationsCount > 0" class="absolute -top-0.5 -left-0.5 bg-violet-600 text-white rounded-full text-[9px] font-black w-3.5 h-3.5 flex items-center justify-center border border-white dark:border-slate-900 shadow-sm">
+            <span v-if="unreadNotificationsCount > 0" class="absolute top-1.5 left-1.5 bg-violet-600 text-white rounded-full text-[9px] font-black w-4 h-4 flex items-center justify-center border border-white dark:border-slate-900 shadow-sm">
               {{ unreadNotificationsCount }}
             </span>
-          </button>
-
-          <button 
-            @click="showMobileMoreSheet = true"
-            class="w-8.5 h-8.5 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer shrink-0"
-            title="الإعدادات السريعة والمزيد" aria-label="الإعدادات السريعة والمزيد"
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-            </svg>
           </button>
         </div>
       </div>
@@ -1039,6 +1082,8 @@ watch(() => store.projects.length, (newLen) => {
     </Transition>
 
     <ToastHost />
+    <ConfirmModal />
+    <ShortcutsModal :isOpen="isShortcutsModalOpen" @close="isShortcutsModalOpen = false" />
 
   </div>
 </template>

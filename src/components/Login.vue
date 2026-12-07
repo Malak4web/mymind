@@ -235,7 +235,7 @@ const scrollToSection = (id) => {
               @click="isLoginModalOpen = true"
               class="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold text-sm px-7 py-3.5 rounded-2xl transition cursor-pointer shadow-lg shadow-violet-500/20 transform hover:-translate-y-0.5 hover:shadow-glass-glow duration-200 btn-touch-active"
             >
-              ابدأ الاستخدام مجاناً
+              تسجيل الدخول للنظام
             </button>
             <button 
               @click="scrollToSection('features')"
@@ -375,7 +375,7 @@ const scrollToSection = (id) => {
         <div class="lg:col-span-6 space-y-6 text-right">
           <h2 class="text-3xl font-extrabold text-slate-800 dark:text-slate-100">أداء فوري واستجابة فورية</h2>
           <p class="text-sm text-slate-500 dark:text-slate-400 leading-relaxed font-semibold">
-            لا داعي للقلق بشأن اتصال الإنترنت البطيء. نظراً لأن النظام يعمل محلياً بالكامل على خادم XAMPP الشخصي الخاص بك، فإن العمليات تتم في أجزاء من الملي ثانية.
+            أداء فائق الاستجابة ومزامنة فورية بين أجهزتك على الموبايل والديسك توب، مع حفظ سحابي آمن وصلاحيات مخصصة لكل عضو في فريقك.
           </p>
           <div class="p-4 bg-emerald-500/[0.03] border border-emerald-500/10 rounded-2xl flex items-start gap-3 flex-row-reverse text-right">
             <span class="text-emerald-500 text-lg">✓</span>
@@ -440,7 +440,7 @@ const scrollToSection = (id) => {
                 <div>✓ أنيميشن احتفالي محفز وأصوات تشجيعية</div>
               </div>
             </div>
-            <button @click="isLoginModalOpen = true" class="w-full mt-6 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold py-2.5 rounded-xl text-xs transition cursor-pointer shadow-md shadow-violet-500/10 btn-touch-active hover:-translate-y-0.5 hover:shadow-glass-glow">اشترك الآن</button>
+            <button @click="isLoginModalOpen = true" class="w-full mt-6 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold py-2.5 rounded-xl text-xs transition cursor-pointer shadow-md shadow-violet-500/10 btn-touch-active hover:-translate-y-0.5 hover:shadow-glass-glow">دخول مساحة العمل</button>
           </div>
 
         </div>

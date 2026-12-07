@@ -7,6 +7,7 @@ import HabitDetail from '../components/HabitDetail.vue'
 describe('Milestone 5 Empirical Verification & Challenge Suite', () => {
   beforeEach(() => {
     localStorage.clear()
+    window.location.hash = ''
     vi.restoreAllMocks()
 
     if (typeof globalThis.navigator !== 'undefined') {

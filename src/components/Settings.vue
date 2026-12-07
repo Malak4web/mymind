@@ -423,11 +423,17 @@ const editUser = (user) => {
 
 const deleteUser = async (user) => {
   if (user.id === store.currentUser.id) {
-    alert("لا يمكنك حذف حسابك الشخصي أثناء تسجيل الدخول.")
+    store.toastError("لا يمكنك حذف حسابك الشخصي أثناء تسجيل الدخول.")
     return
   }
 
-  if (!confirm(`هل أنت متأكد من حذف المستخدم "${user.name}" نهائياً؟`)) return
+  const confirmed = await store.askConfirm({
+    title: 'حذف مستخدم',
+    message: `هل أنت متأكد من حذف المستخدم "${user.name}" نهائياً؟`,
+    confirmText: 'حذف نهائي',
+    variant: 'danger'
+  })
+  if (!confirmed) return
 
   try {
     const res = await fetch(`${store.apiBase}/users/${user.id}`, {
@@ -436,19 +442,26 @@ const deleteUser = async (user) => {
     })
 
     if (res.ok) {
+      store.toastSuccess('تم حذف المستخدم بنجاح.')
       fetchUsersAndRoles()
     } else {
       const data = await res.json()
-      alert(data.error || 'فشل حذف المستخدم.')
+      store.toastError(data.error || 'فشل حذف المستخدم.')
     }
   } catch (e) {
-    alert('حدث خطأ في الاتصال بالخادم.')
+    store.toastError('حدث خطأ في الاتصال بالخادم.')
   }
 }
 
 const handleImpersonate = async (user) => {
   if (user.id === store.currentUser?.id) return
-  if (confirm(`هل ترغب في تسجيل الدخول بصفة "${user.name}"؟`)) {
+  const confirmed = await store.askConfirm({
+    title: 'محاكاة تسجيل الدخول',
+    message: `هل ترغب في تسجيل الدخول بصفة "${user.name}"؟`,
+    confirmText: 'دخول كـ المستخدم',
+    variant: 'primary'
+  })
+  if (confirmed) {
     const success = await store.impersonateUser(user.id)
     if (success) {
       window.location.hash = '#project-' + (store.activeProjectId || '')
@@ -745,7 +758,7 @@ const handleSaveTaskTemplate = async () => {
                           <span>🔑</span>
                           <span>دخول كـ</span>
                         </button>
-                        <button @click="editUser(u)" class="px-3 py-2 text-xs text-rose-600 font-bold transition cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center">تعديل</button>
+                        <button @click="editUser(u)" class="px-3 py-2 text-xs text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/30 rounded-xl font-bold transition cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center">تعديل</button>
                         <button @click="deleteUser(u)" :disabled="u.id === store.currentUser.id" class="px-3 py-2 text-xs text-rose-500 font-bold transition disabled:opacity-40 cursor-pointer min-h-[44px] min-w-[44px] inline-flex items-center justify-center">حذف</button>
                       </td>
                     </tr>
@@ -775,7 +788,7 @@ const handleSaveTaskTemplate = async () => {
                       <span>🔑</span>
                       <span>دخول كـ</span>
                     </button>
-                    <button @click="editUser(u)" class="px-3 py-2 text-xs text-rose-600 font-bold transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center">تعديل</button>
+                    <button @click="editUser(u)" class="px-3 py-2 text-xs text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/30 rounded-xl font-bold transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center">تعديل</button>
                     <button @click="deleteUser(u)" :disabled="u.id === store.currentUser.id" class="px-3 py-2 text-xs text-rose-500 font-bold transition disabled:opacity-40 cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center">حذف</button>
                   </div>
                 </div>
@@ -823,7 +836,7 @@ const handleSaveTaskTemplate = async () => {
               <div v-if="formSuccess" class="text-[10px] text-emerald-500 font-bold">{{ formSuccess }}</div>
 
               <div class="flex space-x-1.5 pt-1">
-                <button type="submit" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2 rounded-xl text-xs transition cursor-pointer shadow-md shadow-rose-500/10">{{ isEditing ? 'تعديل' : 'إضافة' }}</button>
+                <button type="submit" class="flex-1 bg-gradient-to-l from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold py-2.5 rounded-xl text-xs transition cursor-pointer shadow-md shadow-violet-500/15">{{ isEditing ? 'حفظ التعديل' : 'إضافة عضو' }}</button>
               </div>
             </form>
           </div>
