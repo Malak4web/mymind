@@ -36,7 +36,7 @@ class ProjectCategoryController extends Controller
 
         $categories = ProjectCategory::where('user_id', $user->id)
             ->withCount(['projects' => function ($q) use ($user) {
-                if (!$user->role || $user->role->name !== 'مدير') {
+                if (!$user->isAdmin()) {
                     $q->whereHas('users', function ($uq) use ($user) {
                         $uq->where('users.id', $user->id);
                     });
@@ -54,6 +54,7 @@ class ProjectCategoryController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
+        $this->assertPermission('manage-projects');
 
         $this->ensureUserIdColumnExists();
 
@@ -88,6 +89,7 @@ class ProjectCategoryController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
+        $this->assertPermission('manage-projects');
 
         // Only the owner of the category can edit it
         if ((int)$category->user_id !== (int)$user->id) {
@@ -123,6 +125,7 @@ class ProjectCategoryController extends Controller
         if (!$user) {
             return response()->json(['message' => 'Unauthenticated'], 401);
         }
+        $this->assertPermission('manage-projects');
 
         // Only the owner of the category can delete it
         if ((int)$category->user_id !== (int)$user->id) {

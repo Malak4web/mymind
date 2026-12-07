@@ -27,6 +27,13 @@ class NoteController extends Controller
             'folder_id' => 'nullable|exists:folders,id'
         ]);
 
+        if ($request->filled('folder_id')) {
+            $folder = \App\Models\Folder::find($request->folder_id);
+            if (!$folder || (int) $folder->project_id !== (int) $projectId) {
+                return response()->json(['error' => 'المجلد لا ينتمي إلى هذا المشروع'], 422);
+            }
+        }
+
         $note = Note::create([
             'project_id' => $projectId,
             'folder_id' => $request->folder_id,
@@ -50,6 +57,13 @@ class NoteController extends Controller
             'content' => 'nullable|string',
             'folder_id' => 'nullable|exists:folders,id'
         ]);
+
+        if ($request->filled('folder_id')) {
+            $folder = \App\Models\Folder::find($request->folder_id);
+            if (!$folder || (int) $folder->project_id !== (int) $note->project_id) {
+                return response()->json(['error' => 'المجلد لا ينتمي إلى هذا المشروع'], 422);
+            }
+        }
 
         $note->update([
             'folder_id' => $request->folder_id,

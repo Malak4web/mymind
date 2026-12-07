@@ -14,6 +14,8 @@ class TaskTemplateController extends Controller
 
     public function store(Request $request)
     {
+        $this->assertPermission('manage-tasks');
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'is_default' => 'boolean',
@@ -49,6 +51,8 @@ class TaskTemplateController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->assertPermission('manage-tasks');
+
         $template = TaskTemplate::findOrFail($id);
 
         $validated = $request->validate([
@@ -86,6 +90,8 @@ class TaskTemplateController extends Controller
 
     public function destroy($id)
     {
+        $this->assertPermission('manage-tasks');
+
         $template = TaskTemplate::findOrFail($id);
         $template->delete();
 
@@ -94,6 +100,8 @@ class TaskTemplateController extends Controller
 
     public function setDefault($id)
     {
+        $this->assertPermission('manage-tasks');
+
         TaskTemplate::where('is_default', true)->update(['is_default' => false]);
         $template = TaskTemplate::findOrFail($id);
         $template->update(['is_default' => true]);

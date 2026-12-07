@@ -13,17 +13,20 @@ class DailyTask extends Model
         'user_id',
         'due_date',
         'title',
+        'notes',
         'category',
         'priority',
         'due_time',
         'reminder_at',
         'reminder_repeat',
         'reminder_sent_at',
-        'completed'
+        'completed',
+        'sort_order'
     ];
 
     protected $casts = [
         'completed' => 'boolean',
+        'sort_order' => 'integer',
         'due_date' => 'date:Y-m-d',
         'reminder_at' => 'datetime',
         'reminder_sent_at' => 'datetime'

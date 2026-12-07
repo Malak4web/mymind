@@ -158,6 +158,84 @@ class SecurityHardeningTest extends TestCase
         $this->getJson('/api/run-migrate')->assertStatus(404);
     }
 
+    public function test_public_users_and_password_reset_backdoors_are_gone()
+    {
+        $this->getJson('/api/public-users')->assertStatus(404);
+        $this->getJson('/api/public-users?key=admin@mymind')->assertStatus(404);
+        $this->postJson('/api/public-reset-password', [
+            'email' => 'uploader@mymind.com',
+            'password' => 'hacked1234',
+        ])->assertStatus(404);
+    }
+
+    public function test_login_and_profile_include_role_permissions_for_non_admins()
+    {
+        $this->app['auth']->forgetGuards();
+
+        $loginRes = $this->postJson('/api/login', [
+            'email' => 'uploader@mymind.com',
+            'password' => 'secret-uploader-pass',
+        ]);
+
+        $loginRes->assertStatus(200);
+        $slugs = collect($loginRes->json('user.role.permissions'))->pluck('slug')->all();
+        $this->assertContains('manage-tasks', $slugs);
+        $this->assertContains('manage-projects', $slugs);
+
+        $token = $loginRes->json('token');
+        $profileRes = $this->withHeader('Authorization', 'Bearer ' . $token)
+            ->getJson('/api/profile');
+        $profileRes->assertStatus(200);
+        $profileSlugs = collect($profileRes->json('role.permissions'))->pluck('slug')->all();
+        $this->assertContains('manage-tasks', $profileSlugs);
+    }
+
+    public function test_change_password_requires_current_password_and_revokes_other_tokens()
+    {
+        $this->app['auth']->forgetGuards();
+
+        $otherToken = $this->user->createToken('other-device')->plainTextToken;
+        $currentToken = $this->user->createToken('current-device')->plainTextToken;
+
+        // Wrong current password rejected
+        $this->withHeader('Authorization', 'Bearer ' . $currentToken)
+            ->postJson('/api/profile/password', [
+                'current_password' => 'wrong-password',
+                'new_password' => 'NewSecurePass123',
+                'new_password_confirmation' => 'NewSecurePass123',
+            ])->assertStatus(422);
+
+        // Valid password change succeeds and revokes other tokens
+        $this->withHeader('Authorization', 'Bearer ' . $currentToken)
+            ->postJson('/api/profile/password', [
+                'current_password' => 'secret-uploader-pass',
+                'new_password' => 'NewSecurePass123',
+                'new_password_confirmation' => 'NewSecurePass123',
+            ])->assertStatus(200);
+
+        $this->assertEquals(1, $this->user->tokens()->count());
+        $this->assertTrue(\Illuminate\Support\Facades\Hash::check('NewSecurePass123', $this->user->fresh()->password));
+    }
+
+    public function test_viewer_cannot_modify_templates_categories_or_read_roles()
+    {
+        $viewerRole = Role::create(['name' => 'مشاهد', 'description' => 'قراءة فقط']);
+        $viewer = User::create([
+            'name' => 'Viewer',
+            'email' => 'viewer@mymind.com',
+            'password' => bcrypt('viewer-pass-123'),
+            'role_id' => $viewerRole->id,
+        ]);
+
+        Sanctum::actingAs($viewer);
+
+        $this->postJson('/api/project-templates', ['name' => 'Hack'])->assertStatus(403);
+        $this->postJson('/api/task-templates', ['name' => 'Hack'])->assertStatus(403);
+        $this->postJson('/api/project-categories', ['name' => 'Hack'])->assertStatus(403);
+        $this->getJson('/api/roles')->assertStatus(403);
+        $this->getJson('/api/permissions')->assertStatus(403);
+    }
+
     public function test_login_is_rate_limited()
     {
         RateLimiter::clear('');

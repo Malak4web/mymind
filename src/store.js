@@ -218,8 +218,25 @@ export const store = reactive({
   },
 
   logout() {
+    const tokenToRevoke = this.token
+    if (tokenToRevoke && typeof fetch === 'function') {
+      try {
+        Promise.resolve(
+          fetch(`${this.apiBase}/logout`, {
+            method: 'POST',
+            headers: {
+              'Accept': 'application/json',
+              'Authorization': `Bearer ${tokenToRevoke}`
+            }
+          })
+        ).catch(() => {})
+      } catch (e) {}
+    }
+
     this.stopRealtimeSync()
     localStorage.removeItem('mymind_token')
+    localStorage.removeItem('mymind_admin_token')
+    localStorage.removeItem('mymind_impersonated_user_name')
     this.token = ''
     this.isAuthenticated = false
     this.currentUser = null
@@ -713,9 +730,45 @@ export const store = reactive({
     }
   },
 
+  async changePassword(currentPassword, newPassword, newPasswordConfirmation) {
+    try {
+      const res = await fetch(`${this.apiBase}/profile/password`, {
+        method: 'POST',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          new_password_confirmation: newPasswordConfirmation
+        })
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        return { ok: true, message: data.message || 'تم تغيير كلمة المرور بنجاح.' }
+      }
+      const firstError = data.errors
+        ? Object.values(data.errors).flat()[0]
+        : null
+      return { ok: false, message: firstError || data.message || 'فشل تغيير كلمة المرور.' }
+    } catch (e) {
+      return { ok: false, message: 'حدث خطأ في الاتصال بالخادم.' }
+    }
+  },
+
   async stopImpersonating() {
     const adminToken = localStorage.getItem('mymind_admin_token')
+    const impersonatedToken = this.token
     if (adminToken) {
+      if (impersonatedToken && impersonatedToken !== adminToken && typeof fetch === 'function') {
+        try {
+          await fetch(`${this.apiBase}/logout`, {
+            method: 'POST',
+            headers: {
+              'Accept': 'application/json',
+              'Authorization': `Bearer ${impersonatedToken}`
+            }
+          }).catch(() => {})
+        } catch (e) {}
+      }
       localStorage.setItem('mymind_token', adminToken)
       localStorage.removeItem('mymind_admin_token')
       localStorage.removeItem('mymind_impersonated_user_name')
@@ -2326,6 +2379,7 @@ export const store = reactive({
       const serverTasks = rawTasks.map(t => ({
         id: t.id,
         title: t.title,
+        notes: t.notes || '',
         category: t.category || 'عام',
         priority: t.priority || 'متوسطة',
         dueDate: t.due_date ? String(t.due_date).slice(0, 10) : null,
@@ -2334,6 +2388,7 @@ export const store = reactive({
         reminderRepeat: t.reminder_repeat || 'none',
         reminderSentAt: t.reminder_sent_at || null,
         completed: Boolean(t.completed),
+        sortOrder: t.sort_order ?? 0,
         createdAt: t.created_at || new Date().toISOString()
       }))
 
@@ -2361,8 +2416,10 @@ export const store = reactive({
 
   async addDailyTask(taskData) {
     const tempId = Date.now()
+    const minSort = (this.dailyTasks || []).reduce((min, t) => Math.min(min, t.sortOrder ?? 0), 0)
     const newTask = {
       id: tempId,
+      notes: '',
       category: 'عام',
       priority: 'متوسطة',
       dueDate: new Date().toISOString().slice(0, 10),
@@ -2371,6 +2428,7 @@ export const store = reactive({
       reminderRepeat: taskData.reminderRepeat || 'none',
       reminderSentAt: null,
       completed: false,
+      sortOrder: minSort - 1,
       createdAt: new Date().toISOString(),
       ...taskData
     }
@@ -2384,13 +2442,15 @@ export const store = reactive({
         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           title: newTask.title,
+          notes: newTask.notes || null,
           category: newTask.category,
           priority: newTask.priority,
           due_date: newTask.dueDate,
           due_time: newTask.dueTime,
           reminder_at: newTask.reminderAt,
           reminder_repeat: newTask.reminderRepeat,
-          completed: newTask.completed
+          completed: newTask.completed,
+          sort_order: newTask.sortOrder
         })
       })
       if (res.ok) {
@@ -2466,14 +2526,16 @@ export const store = reactive({
       try {
         const payload = {}
         if (data.title !== undefined) payload.title = data.title
+        if (data.notes !== undefined) payload.notes = data.notes
         if (data.category !== undefined) payload.category = data.category
         if (data.priority !== undefined) payload.priority = data.priority
-        if (data.dueDate !== undefined || data.due_date !== undefined) payload.due_date = data.dueDate || data.due_date
-        if (data.dueTime !== undefined || data.due_time !== undefined) payload.due_time = data.dueTime || data.due_time
+        if (data.dueDate !== undefined || data.due_date !== undefined) payload.due_date = data.dueDate !== undefined ? data.dueDate : data.due_date
+        if (data.dueTime !== undefined || data.due_time !== undefined) payload.due_time = data.dueTime !== undefined ? data.dueTime : data.due_time
         if (data.reminderAt !== undefined || data.reminder_at !== undefined) payload.reminder_at = data.reminderAt !== undefined ? data.reminderAt : data.reminder_at
         if (data.reminderRepeat !== undefined || data.reminder_repeat !== undefined) payload.reminder_repeat = data.reminderRepeat || data.reminder_repeat
         if (data.reminderSentAt !== undefined || data.reminder_sent_at !== undefined) payload.reminder_sent_at = data.reminderSentAt || data.reminder_sent_at
         if (data.completed !== undefined) payload.completed = data.completed
+        if (data.sortOrder !== undefined || data.sort_order !== undefined) payload.sort_order = data.sortOrder !== undefined ? data.sortOrder : data.sort_order
 
         await fetch(`${this.apiBase}/daily-tasks/${id}`, {
           method: 'PUT',
@@ -2485,6 +2547,43 @@ export const store = reactive({
       } finally {
         this._dailyWritesPending = Math.max(0, this._dailyWritesPending - 1)
       }
+    }
+  },
+
+  async reorderDailyTasks(orderedIds) {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) return
+
+    const idMap = new Map((this.dailyTasks || []).map(t => [String(t.id), t]))
+    const orderedSet = new Set(orderedIds.map(id => String(id)))
+
+    // Replace the positions of items present in orderedIds while keeping others in place
+    const queue = orderedIds.map(id => idMap.get(String(id))).filter(Boolean)
+    let qIdx = 0
+    const nextList = (this.dailyTasks || []).map(task => {
+      if (orderedSet.has(String(task.id)) && qIdx < queue.length) {
+        return queue[qIdx++]
+      }
+      return task
+    })
+
+    this.dailyTasks = nextList.map((t, index) => ({ ...t, sortOrder: index }))
+    this.saveDailyTasks()
+    this._dailyWritesPending++
+
+    try {
+      const serverIds = this.dailyTasks
+        .map(t => Number(t.id))
+        .filter(id => Number.isInteger(id) && id > 0)
+
+      await fetch(`${this.apiBase}/daily-tasks/reorder`, {
+        method: 'POST',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ ids: serverIds })
+      })
+    } catch (e) {
+      console.error('فشل حفظ ترتيب المهام اليومية على السيرفر', e)
+    } finally {
+      this._dailyWritesPending = Math.max(0, this._dailyWritesPending - 1)
     }
   },
 

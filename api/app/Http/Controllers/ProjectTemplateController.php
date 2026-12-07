@@ -14,6 +14,8 @@ class ProjectTemplateController extends Controller
 
     public function store(Request $request)
     {
+        $this->assertPermission('manage-projects');
+
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'is_default' => 'boolean',
@@ -37,6 +39,8 @@ class ProjectTemplateController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->assertPermission('manage-projects');
+
         $template = ProjectTemplate::findOrFail($id);
 
         $validated = $request->validate([
@@ -62,6 +66,8 @@ class ProjectTemplateController extends Controller
 
     public function destroy($id)
     {
+        $this->assertPermission('manage-projects');
+
         $template = ProjectTemplate::findOrFail($id);
         $template->delete();
 
@@ -70,6 +76,8 @@ class ProjectTemplateController extends Controller
 
     public function setDefault($id)
     {
+        $this->assertPermission('manage-projects');
+
         ProjectTemplate::where('is_default', true)->update(['is_default' => false]);
         $template = ProjectTemplate::findOrFail($id);
         $template->update(['is_default' => true]);

@@ -115,7 +115,9 @@ class ProjectController extends Controller
             'completed_status' => 'nullable|string',
             'separators' => 'nullable|array',
             'column_orders' => 'nullable|array',
-            'category_id' => 'nullable|exists:project_categories,id'
+            'category_id' => 'nullable|exists:project_categories,id',
+            'member_ids' => 'nullable|array',
+            'member_ids.*' => 'integer|exists:users,id'
         ]);
 
         $this->assertOwnedCategory($request, $validated['category_id'] ?? null);
@@ -298,7 +300,9 @@ class ProjectController extends Controller
             'completed_status' => 'nullable|string',
             'separators' => 'nullable|array',
             'column_orders' => 'nullable|array',
-            'category_id' => 'nullable|exists:project_categories,id'
+            'category_id' => 'nullable|exists:project_categories,id',
+            'member_ids' => 'nullable|array',
+            'member_ids.*' => 'integer|exists:users,id'
         ]);
 
         $this->assertOwnedCategory($request, $validated['category_id'] ?? null);

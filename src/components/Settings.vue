@@ -8,7 +8,52 @@ const permissions = ref([])
 const loadingUsers = ref(false)
 
 // Active Tab State
-const activeTab = ref('users') // 'users' | 'proj-templates' | 'task-templates' | 'social-settings'
+const activeTab = ref(store.hasPermission('manage-users') ? 'users' : 'security') // 'users' | 'security' | 'proj-templates' | 'task-templates' | 'social-settings'
+
+// Self-service password change states
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmNewPassword = ref('')
+const passwordSaving = ref(false)
+const passwordError = ref('')
+const passwordSuccess = ref('')
+
+const handleChangePassword = async () => {
+  passwordError.value = ''
+  passwordSuccess.value = ''
+
+  if (!currentPassword.value || !newPassword.value || !confirmNewPassword.value) {
+    passwordError.value = 'يرجى ملء جميع حقول كلمة المرور.'
+    return
+  }
+  if (newPassword.value.length < 8) {
+    passwordError.value = 'كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف.'
+    return
+  }
+  if (newPassword.value !== confirmNewPassword.value) {
+    passwordError.value = 'تأكيد كلمة المرور الجديدة غير متطابق.'
+    return
+  }
+
+  passwordSaving.value = true
+  try {
+    const result = await store.changePassword(
+      currentPassword.value,
+      newPassword.value,
+      confirmNewPassword.value
+    )
+    if (result.ok) {
+      passwordSuccess.value = result.message
+      currentPassword.value = ''
+      newPassword.value = ''
+      confirmNewPassword.value = ''
+    } else {
+      passwordError.value = result.message
+    }
+  } finally {
+    passwordSaving.value = false
+  }
+}
 
 // Social Media Settings states (Strictly User Scoped)
 const activeSocialPlatform = ref('facebook') // 'facebook' | 'instagram' | 'youtube' | 'linkedin'
@@ -271,6 +316,7 @@ const fetchUsersAndRoles = async () => {
 const updateHashFromTab = (tab) => {
   let hash = '#settings-users'
   if (tab === 'users') hash = '#settings-users'
+  if (tab === 'security') hash = '#settings-security'
   if (tab === 'proj-templates') hash = '#settings-proj-templates'
   if (tab === 'task-templates') hash = '#settings-task-templates'
   if (tab === 'social-settings') hash = '#settings-social'
@@ -289,6 +335,7 @@ const handleHashChange = () => {
     store.activeView = 'settings'
     const sub = hash.replace('#settings-', '')
     if (sub === 'users' || sub === 'db') activeTab.value = 'users'
+    else if (sub === 'security' || sub === 'password') activeTab.value = 'security'
     else if (sub === 'proj-templates') activeTab.value = 'proj-templates'
     else if (sub === 'task-templates') activeTab.value = 'task-templates'
     else if (sub === 'social' || sub === 'social-settings') activeTab.value = 'social-settings'
@@ -355,7 +402,8 @@ const handleSaveUser = async () => {
       resetForm()
       fetchUsersAndRoles()
     } else {
-      formError.value = data.message || 'فشل حفظ بيانات المستخدم.'
+      const firstValidationErr = data.errors ? Object.values(data.errors).flat()[0] : null
+      formError.value = firstValidationErr || data.error || data.message || 'فشل حفظ بيانات المستخدم.'
     }
   } catch (e) {
     formError.value = 'حدث خطأ في الاتصال بالخادم.'
@@ -589,6 +637,21 @@ const handleSaveTaskTemplate = async () => {
         </svg>
         <span>المستخدمين والصلاحيات</span>
       </button>
+
+      <button 
+        @click="activeTab = 'security'"
+        :class="[
+          'w-full flex items-center gap-3 px-4 py-3 rounded-2xl text-xs font-bold transition duration-200 cursor-pointer text-right justify-start',
+          activeTab === 'security' 
+            ? 'bg-gradient-to-l from-violet-600 to-indigo-600 text-white shadow-md shadow-violet-500/20' 
+            : 'text-slate-700 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-950/30'
+        ]"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+        </svg>
+        <span>كلمة المرور والأمان</span>
+      </button>
  
       <button 
         @click="activeTab = 'proj-templates'"
@@ -790,6 +853,36 @@ const handleSaveTaskTemplate = async () => {
         </div>
       </div>
 
+      <!-- Tab: Security & Password Change -->
+      <div v-if="activeTab === 'security'" class="space-y-6">
+        <div class="border-b border-slate-100 dark:border-slate-800 pb-3">
+          <h3 class="text-sm font-extrabold text-slate-900 dark:text-slate-100">تغيير كلمة المرور وأمان الحساب</h3>
+          <p class="text-xs text-slate-400 font-semibold mt-1">عند تغيير كلمة المرور، سيتم تسجيل الخروج تلقائياً من جميع الأجهزة الأخرى.</p>
+        </div>
+
+        <form @submit.prevent="handleChangePassword" class="max-w-md space-y-4 bg-slate-50/50 dark:bg-slate-950/20 border border-slate-200/60 dark:border-slate-800 p-5 rounded-2xl">
+          <div>
+            <label class="block text-xs font-bold text-slate-500 mb-1.5">كلمة المرور الحالية *</label>
+            <input v-model="currentPassword" type="password" autocomplete="current-password" required placeholder="••••••••" class="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-violet-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-500 mb-1.5">كلمة المرور الجديدة (8 أحرف على الأقل) *</label>
+            <input v-model="newPassword" type="password" autocomplete="new-password" required minlength="8" placeholder="••••••••" class="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-violet-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-500 mb-1.5">تأكيد كلمة المرور الجديدة *</label>
+            <input v-model="confirmNewPassword" type="password" autocomplete="new-password" required minlength="8" placeholder="••••••••" class="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-violet-500" />
+          </div>
+
+          <div v-if="passwordError" class="text-xs text-rose-500 font-bold">{{ passwordError }}</div>
+          <div v-if="passwordSuccess" class="text-xs text-emerald-500 font-bold">{{ passwordSuccess }}</div>
+
+          <button type="submit" :disabled="passwordSaving" class="w-full bg-gradient-to-l from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 disabled:opacity-50 text-white font-bold py-2.5 rounded-xl text-xs transition cursor-pointer shadow-md shadow-violet-500/15">
+            {{ passwordSaving ? 'جاري الحفظ...' : 'تحديث كلمة المرور' }}
+          </button>
+        </form>
+      </div>
+
       <!-- Tab 3: Project Templates -->
       <div v-if="activeTab === 'proj-templates'" class="space-y-6 animate-fade-in">
         <div class="border-b border-slate-100 dark:border-slate-800 pb-3 flex items-center justify-between flex-row-reverse">
@@ -798,6 +891,7 @@ const handleSaveTaskTemplate = async () => {
             <p class="text-xs text-slate-400 font-semibold mt-1">تحديد الحالات والربط التلقائي بقوالب المهام.</p>
           </div>
           <button 
+            v-if="store.hasPermission('manage-projects')"
             @click="resetProjTemplateForm"
             class="text-[10px] font-bold text-violet-600 hover:text-violet-700 bg-violet-50 dark:bg-violet-950/20 px-3 py-1.5 rounded-xl border border-violet-100 dark:border-violet-800/30 transition cursor-pointer"
           >
@@ -805,7 +899,11 @@ const handleSaveTaskTemplate = async () => {
           </button>
         </div>
 
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        <div v-if="!store.hasPermission('manage-projects')" class="text-xs text-rose-600 italic bg-rose-500/5 p-4 rounded-xl border border-rose-200/20 text-center font-bold">
+          غير مصرح لحسابك بإدارة قوالب المشاريع (وضع القراءة فقط).
+        </div>
+
+        <div v-else class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           
           <!-- Templates List -->
           <div class="xl:col-span-7 space-y-3">
@@ -902,6 +1000,7 @@ const handleSaveTaskTemplate = async () => {
             <p class="text-xs text-slate-400 font-semibold mt-1">تجهيز قوالب فارغة وبناء شكل وتنسيق حقول نموذج المهام حقل حقل.</p>
           </div>
           <button 
+            v-if="store.hasPermission('manage-tasks')"
             @click="resetTaskTemplateForm"
             class="text-[10px] font-bold text-violet-600 hover:text-violet-700 bg-violet-50 dark:bg-violet-950/20 px-3 py-1.5 rounded-xl border border-violet-100 dark:border-violet-800/30 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
           >
@@ -909,6 +1008,11 @@ const handleSaveTaskTemplate = async () => {
           </button>
         </div>
 
+        <div v-if="!store.hasPermission('manage-tasks')" class="text-xs text-rose-600 italic bg-rose-500/5 p-4 rounded-xl border border-rose-200/20 text-center font-bold">
+          غير مصرح لحسابك بإدارة قوالب المهام (وضع القراءة فقط).
+        </div>
+
+        <template v-else>
         <!-- Library of Task Templates list (Horizontal Cards grid for selection) -->
         <div class="space-y-2">
           <span class="text-xs font-extrabold text-slate-500 block">مكتبة قوالب المهام المتوفرة</span>
@@ -1259,6 +1363,7 @@ const handleSaveTaskTemplate = async () => {
 
           </div>
         </div>
+        </template>
 
       </div>
 

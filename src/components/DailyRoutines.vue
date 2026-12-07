@@ -452,11 +452,120 @@ const filteredDailyTasks = computed(() => {
 
   if (dailyTaskSearchQuery.value.trim()) {
     const q = dailyTaskSearchQuery.value.trim().toLowerCase()
-    list = list.filter(t => t.title.toLowerCase().includes(q))
+    list = list.filter(t =>
+      (t.title || '').toLowerCase().includes(q) ||
+      (t.notes || '').toLowerCase().includes(q)
+    )
   }
 
   return list
 })
+
+const dailyTaskCategoryCounts = computed(() => {
+  const counts = {}
+  for (const t of (store.dailyTasks || [])) {
+    const cat = t.category || 'عام'
+    counts[cat] = (counts[cat] || 0) + 1
+  }
+  return counts
+})
+
+// Drag & Drop Reordering State for Daily Tasks
+const draggedDailyTaskId = ref(null)
+const dragOverDailyTaskId = ref(null)
+
+const handleDailyTaskDragStart = (event, task) => {
+  draggedDailyTaskId.value = task.id
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(task.id))
+  }
+}
+
+const handleDailyTaskDragOver = (event, task) => {
+  event.preventDefault()
+  if (event.dataTransfer) {
+    event.dataTransfer.dropEffect = 'move'
+  }
+  if (draggedDailyTaskId.value !== null && String(draggedDailyTaskId.value) !== String(task.id)) {
+    dragOverDailyTaskId.value = task.id
+  }
+}
+
+const handleDailyTaskDragLeave = (task) => {
+  if (String(dragOverDailyTaskId.value) === String(task.id)) {
+    dragOverDailyTaskId.value = null
+  }
+}
+
+const handleDailyTaskDrop = async (event, targetTask) => {
+  event.preventDefault()
+  const sourceId = draggedDailyTaskId.value ?? event.dataTransfer?.getData('text/plain')
+  dragOverDailyTaskId.value = null
+  draggedDailyTaskId.value = null
+
+  if (!sourceId || String(sourceId) === String(targetTask.id)) return
+
+  const visibleIds = filteredDailyTasks.value.map(t => t.id)
+  const fromIdx = visibleIds.findIndex(id => String(id) === String(sourceId))
+  const toIdx = visibleIds.findIndex(id => String(id) === String(targetTask.id))
+
+  if (fromIdx === -1 || toIdx === -1) return
+
+  const reordered = [...visibleIds]
+  const [moved] = reordered.splice(fromIdx, 1)
+  reordered.splice(toIdx, 0, moved)
+
+  await store.reorderDailyTasks(reordered)
+}
+
+const handleDailyTaskDragEnd = () => {
+  draggedDailyTaskId.value = null
+  dragOverDailyTaskId.value = null
+}
+
+// Edit & Note Modal State for Daily Tasks
+const isEditDailyTaskModalOpen = ref(false)
+const editingDailyTask = ref(null)
+const editTaskForm = ref({
+  title: '',
+  notes: '',
+  category: 'عام',
+  priority: 'متوسطة',
+  dueTime: ''
+})
+
+const openEditDailyTaskModal = (task) => {
+  editingDailyTask.value = task
+  editTaskForm.value = {
+    title: task.title || '',
+    notes: task.notes || '',
+    category: task.category || 'عام',
+    priority: task.priority || 'متوسطة',
+    dueTime: task.dueTime || ''
+  }
+  isEditDailyTaskModalOpen.value = true
+}
+
+const saveEditedDailyTask = async () => {
+  if (!editingDailyTask.value) return
+  const cleanTitle = editTaskForm.value.title.trim()
+  if (!cleanTitle) return
+
+  await store.updateDailyTask(editingDailyTask.value.id, {
+    title: cleanTitle,
+    notes: editTaskForm.value.notes.trim(),
+    category: editTaskForm.value.category || 'عام',
+    priority: editTaskForm.value.priority || 'متوسطة',
+    dueTime: editTaskForm.value.dueTime || ''
+  })
+
+  isEditDailyTaskModalOpen.value = false
+  editingDailyTask.value = null
+  if (typeof store.toastSuccess === 'function') {
+    store.toastSuccess('تم تحديث المهمة والملاحظة بنجاح ✏️')
+  }
+}
 
 const dailyTasksStats = computed(() => {
   const list = store.dailyTasks || []
@@ -1667,20 +1776,72 @@ const handleDeleteDailyNote = (noteId) => {
         </div>
       </div>
 
+      <!-- Quick Category Filter Pills -->
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+        <button
+          type="button"
+          @click="dailyTaskCategoryFilter = 'all'"
+          :class="[
+            'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 flex items-center gap-1.5 border',
+            dailyTaskCategoryFilter === 'all'
+              ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+              : 'bg-white/70 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-800 hover:border-violet-400'
+          ]"
+        >
+          <span>🏷️ كل التصنيفات</span>
+          <span class="text-[10px] opacity-80">({{ store.dailyTasks ? store.dailyTasks.length : 0 }})</span>
+        </button>
+
+        <button
+          v-for="cat in dailyTaskCategories"
+          :key="'pill-' + cat"
+          type="button"
+          @click="dailyTaskCategoryFilter = dailyTaskCategoryFilter === cat ? 'all' : cat"
+          :class="[
+            'px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 flex items-center gap-1.5 border',
+            dailyTaskCategoryFilter === cat
+              ? 'bg-violet-600 text-white border-violet-600 shadow-sm'
+              : 'bg-white/70 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-800 hover:border-violet-400'
+          ]"
+        >
+          <span>{{ cat }}</span>
+          <span class="text-[10px] opacity-75">({{ dailyTaskCategoryCounts[cat] || 0 }})</span>
+        </button>
+      </div>
+
       <!-- Daily Tasks List -->
       <div v-if="filteredDailyTasks.length > 0" class="space-y-2.5 sm:space-y-3">
         <div
           v-for="task in filteredDailyTasks"
           :key="task.id"
+          draggable="true"
+          @dragstart="handleDailyTaskDragStart($event, task)"
+          @dragover="handleDailyTaskDragOver($event, task)"
+          @dragleave="handleDailyTaskDragLeave(task)"
+          @drop="handleDailyTaskDrop($event, task)"
+          @dragend="handleDailyTaskDragEnd"
           :class="[
             'group relative p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all duration-300 flex items-center justify-between gap-3 sm:gap-4 glass-card-hover',
+            String(draggedDailyTaskId) === String(task.id) ? 'opacity-50 scale-[0.99]' : '',
+            String(dragOverDailyTaskId) === String(task.id) ? 'border-violet-500 ring-2 ring-violet-500/25 -translate-y-0.5' : '',
             task.completed
               ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-900/40 opacity-80'
               : 'bg-white/80 dark:bg-slate-900/80 border-slate-200/70 dark:border-slate-800 shadow-sm hover:shadow-md'
           ]"
         >
-          <!-- Left side: Checkbox & Title & Badges -->
-          <div class="flex items-center gap-2.5 sm:gap-3.5 min-w-0 flex-1">
+          <!-- Left side: Drag Handle, Checkbox & Title & Badges -->
+          <div class="flex items-start gap-2 sm:gap-3 min-w-0 flex-1">
+            <!-- Drag Handle -->
+            <div
+              class="pt-1 text-slate-300 dark:text-slate-600 hover:text-violet-500 dark:hover:text-violet-400 cursor-grab active:cursor-grabbing shrink-0 select-none transition"
+              title="اسحب لإعادة الترتيب"
+              aria-label="اسحب لإعادة الترتيب"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M7 4a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 6a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm-1.5 7.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3zm9-13.5a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm0 6a1.5 1.5 0 11-3 0 1.5 1.5 0 013 0zm-1.5 7.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3z" />
+              </svg>
+            </div>
+
             <!-- Custom Checkbox Button -->
             <button
               @click="handleToggleDailyTask(task.id)"
@@ -1701,6 +1862,7 @@ const handleDeleteDailyNote = (noteId) => {
               <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-0.5 sm:mb-1">
                 <!-- Task Title -->
                 <span
+                  @dblclick="openEditDailyTaskModal(task)"
                   :class="[
                     'text-xs sm:text-base font-extrabold tracking-tight transition-all leading-tight',
                     task.completed
@@ -1714,10 +1876,15 @@ const handleDeleteDailyNote = (noteId) => {
 
               <!-- Metadata Pills (Category, Priority, Time) -->
               <div class="flex flex-wrap items-center gap-1 sm:gap-2 text-[10px] sm:text-[11px] font-bold">
-                <!-- Category Pill -->
-                <span class="px-2 py-0.5 rounded-md bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20">
+                <!-- Category Pill (click to filter) -->
+                <button
+                  type="button"
+                  @click.stop="dailyTaskCategoryFilter = dailyTaskCategoryFilter === (task.category || 'عام') ? 'all' : (task.category || 'عام')"
+                  class="px-2 py-0.5 rounded-md bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 border border-violet-500/20 transition cursor-pointer"
+                  title="تصفية حسب هذا التصنيف"
+                >
                   🏷️ {{ task.category || 'عام' }}
-                </span>
+                </button>
 
                 <!-- Priority Pill -->
                 <span
@@ -1748,11 +1915,37 @@ const handleDeleteDailyNote = (noteId) => {
                   <span>{{ formatReminderDisplay(task) }}</span>
                 </button>
               </div>
+
+              <!-- Optional Task Note Preview -->
+              <div
+                v-if="task.notes"
+                @click.stop="openEditDailyTaskModal(task)"
+                class="mt-2 px-2.5 py-1.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40 text-[11px] sm:text-xs text-slate-700 dark:text-slate-300 font-medium whitespace-pre-line cursor-pointer hover:bg-amber-50 dark:hover:bg-amber-950/35 transition flex items-start gap-1.5"
+                title="انقر لتعديل الملاحظة"
+              >
+                <span class="shrink-0">📝</span>
+                <span class="line-clamp-3">{{ task.notes }}</span>
+              </div>
             </div>
           </div>
 
           <!-- Right side: Actions -->
           <div class="flex items-center gap-1 shrink-0">
+            <!-- Edit & Note Button -->
+            <button
+              @click.stop="openEditDailyTaskModal(task)"
+              type="button"
+              :class="[
+                'p-1.5 sm:p-2 rounded-xl transition cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center',
+                task.notes
+                  ? 'text-violet-600 dark:text-violet-400 bg-violet-50/80 dark:bg-violet-950/30 hover:bg-violet-100 dark:hover:bg-violet-950/50'
+                  : 'text-slate-400 hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-950/30'
+              ]"
+              title="تعديل المهمة وإضافة ملاحظة" aria-label="تعديل المهمة وإضافة ملاحظة"
+            >
+              ✏️
+            </button>
+
             <!-- Set Reminder Button (if not already set) -->
             <button
               v-if="!task.reminderAt"
@@ -2242,7 +2435,88 @@ const handleDeleteDailyNote = (noteId) => {
       </div>
     </MobileBottomSheet>
 
-    <!-- 4. Bottom Sheet: Reminder Setup Modal -->
+    <!-- 4. Bottom Sheet: Edit Daily Task & Note Modal -->
+    <MobileBottomSheet
+      :isOpen="isEditDailyTaskModalOpen"
+      @close="isEditDailyTaskModalOpen = false"
+      title="تعديل المهمة والملاحظات"
+      icon="✏️"
+      maxWidth="max-w-lg"
+    >
+      <form v-if="editingDailyTask" @submit.prevent="saveEditedDailyTask" class="space-y-4">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">عنوان المهمة *</label>
+          <input
+            v-model="editTaskForm.title"
+            type="text"
+            required
+            placeholder="عنوان المهمة..."
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white text-sm font-bold border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-violet-500"
+          />
+        </div>
+
+        <div>
+          <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">ملاحظة / نوت على المهمة 📝</label>
+          <textarea
+            v-model="editTaskForm.notes"
+            rows="4"
+            placeholder="أضف تفاصيل، روابط، أو ملاحظات خاصة بهذه المهمة..."
+            class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white text-xs sm:text-sm font-medium border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-violet-500 resize-y"
+          ></textarea>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">التصنيف</label>
+            <select
+              v-model="editTaskForm.category"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
+            >
+              <option v-for="cat in dailyTaskCategories" :key="'edit-cat-' + cat" :value="cat">{{ cat }}</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">الأولوية</label>
+            <select
+              v-model="editTaskForm.priority"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
+            >
+              <option value="عالية">🔴 عالية</option>
+              <option value="متوسطة">🟡 متوسطة</option>
+              <option value="منخفضة">🟢 منخفضة</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">الوقت (اختياري)</label>
+            <input
+              v-model="editTaskForm.dueTime"
+              type="time"
+              class="w-full px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 pt-2">
+          <button
+            type="submit"
+            class="flex-1 py-2.5 rounded-xl bg-gradient-to-l from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-extrabold text-xs sm:text-sm transition cursor-pointer shadow-md shadow-violet-500/20"
+          >
+            حفظ التعديلات
+          </button>
+          <button
+            type="button"
+            @click="isEditDailyTaskModalOpen = false"
+            class="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs sm:text-sm transition cursor-pointer"
+          >
+            إلغاء
+          </button>
+        </div>
+      </form>
+    </MobileBottomSheet>
+
+    <!-- 5. Bottom Sheet: Reminder Setup Modal -->
     <MobileBottomSheet 
       :isOpen="isReminderModalOpen" 
       @close="isReminderModalOpen = false"
