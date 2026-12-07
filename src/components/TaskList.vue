@@ -156,7 +156,13 @@ const bulkMoveToProject = async (targetProjId) => {
   if (!targetProjId) return
   const proj = store.projects.find(p => p.id === parseInt(targetProjId))
   if (!proj) return
-  if (!confirm(`هل أنت متأكد من نقل المهام المحددة إلى المشروع "${proj.name}"؟`)) return
+  const confirmed = await store.askConfirm({
+    title: 'نقل المهام المحددة',
+    message: `هل أنت متأكد من نقل المهام المحددة إلى المشروع "${proj.name}"؟`,
+    confirmText: 'نقل المهام',
+    variant: 'primary'
+  })
+  if (!confirmed) return
 
   try {
     for (const id of selectedTaskIds.value) {
@@ -181,7 +187,13 @@ const bulkMoveToProject = async (targetProjId) => {
 
 const bulkDelete = async () => {
   if (selectedTaskIds.value.length === 0) return
-  if (!confirm(`هل أنت متأكد من حذف المهام المحددة البالغ عددها (${selectedTaskIds.value.length}) نهائياً؟`)) return
+  const confirmed = await store.askConfirm({
+    title: 'حذف المهام المحددة',
+    message: `هل أنت متأكد من حذف المهام المحددة البالغ عددها (${selectedTaskIds.value.length}) نهائياً؟`,
+    confirmText: 'حذف نهائي',
+    variant: 'danger'
+  })
+  if (!confirmed) return
 
   try {
     for (const id of selectedTaskIds.value) {
@@ -282,115 +294,121 @@ const bulkCopyTitles = () => {
 
     <!-- Mobile Cards View (Visible on sm:hidden) -->
     <div class="block sm:hidden space-y-3 max-w-full overflow-hidden">
-      <div v-if="filteredAndSortedTasks.length === 0" class="py-12 text-center text-slate-400 italic font-semibold">
-        لا توجد أي مهام مطابقة لفلترة البحث الحالية.
+      <div v-if="filteredAndSortedTasks.length === 0" class="py-12 px-4 text-center bg-white/70 dark:bg-slate-900/70 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 space-y-3">
+        <p class="text-sm text-slate-500 dark:text-slate-400 font-bold">لا توجد أي مهام مطابقة لفلترة البحث الحالية.</p>
+        <button
+          @click="triggerNewTask"
+          class="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-extrabold cursor-pointer min-h-[44px]"
+        >
+          <span>+</span>
+          <span>إضافة مهمة جديدة</span>
+        </button>
       </div>
       <div 
         v-for="task in filteredAndSortedTasks" 
         :key="'mobile-' + task.id"
         @click="store.openTaskInspector(task.id)"
         @dblclick="openEditTask(task.id)"
-        class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-sm text-right cursor-pointer relative overflow-hidden max-w-full"
+        :class="[
+          'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 border-r-4 rounded-2xl p-4 space-y-3 shadow-xs text-right cursor-pointer relative overflow-hidden max-w-full active:scale-[0.99] transition',
+          (task.status || '').includes('مكتمل') ? 'border-r-emerald-500' :
+          (task.status || '').includes('عمل') ? 'border-r-violet-500' :
+          (task.status || '').includes('مراجعة') ? 'border-r-amber-500' :
+          'border-r-blue-500'
+        ]"
       >
-        <!-- Card Header: Status Indicator Button, Priority Pill & Selection Checkbox -->
-        <div class="flex items-center justify-between gap-2 flex-wrap" @click.stop>
-          <div class="flex items-center gap-2 flex-wrap">
-            <!-- Status Indicator Button (Cycles Status) -->
-            <button
-              @click="toggleTaskStatus(task)"
-              :class="['inline-flex items-center px-3 py-1.5 rounded-xl text-xs font-bold border min-h-[44px] min-w-[44px] transition cursor-pointer active:scale-95 shadow-sm', getStatusColor(task.status)]"
-              title="انقر لتغيير حالة المهمة" aria-label="انقر لتغيير حالة المهمة"
+        <!-- Top Row: Full Readable Title (up to 2 lines) + Selection Checkbox -->
+        <div class="flex items-start justify-between gap-2.5">
+          <div class="min-w-0 flex-1 space-y-1">
+            <h3 
+              class="text-[15px] font-extrabold text-slate-900 dark:text-slate-100 leading-relaxed line-clamp-2 break-words"
+              :title="task.title"
             >
-              <span class="w-2 h-2 rounded-full bg-current ml-1.5 shrink-0"></span>
-              <span>{{ task.status }}</span>
-            </button>
-
-            <!-- Priority Pill -->
-            <span :class="['inline-flex items-center px-2.5 py-1 rounded-xl text-[11px] font-extrabold border shrink-0', getPriorityInfo(task).class]">
-              {{ getPriorityInfo(task).label }}
-            </span>
+              <MentionText :content="task.title" />
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed break-words" v-if="task.description">
+              <MentionText :content="task.description" />
+            </p>
           </div>
 
           <!-- Selection Checkbox (Touch hit target min 44px) -->
-          <div class="flex items-center justify-center min-h-[44px] min-w-[44px] -mr-2">
+          <div class="flex items-center justify-center min-h-[44px] min-w-[44px] -mt-2 -ml-2 shrink-0" @click.stop>
             <input 
               type="checkbox" 
               v-model="selectedTaskIds" 
               :value="task.id" 
-              class="rounded border-slate-300 dark:border-slate-800 text-violet-600 focus:ring-violet-500 cursor-pointer h-5 w-5" 
+              class="rounded-md border-slate-300 dark:border-slate-700 text-violet-600 focus:ring-violet-500 cursor-pointer h-5 w-5" 
             />
           </div>
         </div>
 
-        <!-- Task Title with Mention Preview & Floating Tooltip -->
-        <div class="relative group/title min-w-0 flex-1">
-          <h3 
-            class="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug whitespace-nowrap overflow-hidden text-ellipsis block max-w-full"
-            :title="task.title"
+        <!-- Middle Row: Status (tap to cycle), Priority, Date & Attachments -->
+        <div class="flex items-center flex-wrap gap-1.5" @click.stop>
+          <button
+            @click="toggleTaskStatus(task)"
+            :class="['inline-flex items-center px-2.5 py-1 rounded-xl text-[11px] font-extrabold border min-h-[34px] transition cursor-pointer active:scale-95', getStatusColor(task.status)]"
+            title="انقر لتغيير حالة المهمة" aria-label="انقر لتغيير حالة المهمة"
           >
-            <MentionText :content="task.title" singleLine />
-          </h3>
-          <div class="absolute bottom-full right-0 mb-1.5 hidden group-hover/title:block z-50 pointer-events-none max-w-xs sm:max-w-sm">
-            <div class="bg-slate-900/95 dark:bg-slate-800/95 text-white text-xs font-medium px-3 py-1.5 rounded-xl shadow-xl border border-slate-700/50 backdrop-blur-md whitespace-normal break-words text-right">
-              {{ task.title }}
-            </div>
-          </div>
-        </div>
-        
-        <!-- Description Preview -->
-        <p class="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed break-words" v-if="task.description">
-          <MentionText :content="task.description" />
-        </p>
+            <span class="w-1.5 h-1.5 rounded-full bg-current ml-1.5 shrink-0"></span>
+            <span>{{ task.status }}</span>
+          </button>
 
-        <!-- Footer Row: Date Tag, Attachments & Action Triggers -->
-        <div class="flex items-center justify-between text-xs font-mono text-slate-500 dark:text-slate-400 pt-3 border-t border-slate-100 dark:border-slate-800 gap-2 flex-wrap" @click.stop>
-          <!-- Date Tag -->
+          <span :class="['inline-flex items-center px-2.5 py-1 rounded-xl text-[11px] font-extrabold border shrink-0', getPriorityInfo(task).class]">
+            {{ getPriorityInfo(task).label }}
+          </span>
+
           <span 
+            v-if="task.deadline"
             :class="[
-              'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold font-sans border',
-              task.deadline && new Date(task.deadline) < new Date() && task.status !== 'مكتمل'
+              'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border',
+              new Date(task.deadline) < new Date() && task.status !== 'مكتمل'
                 ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border-rose-200/60 dark:border-rose-800'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
             ]"
           >
             <span>📅</span>
-            <span>{{ task.deadline || 'بدون تاريخ' }}</span>
+            <span>{{ task.deadline }}</span>
           </span>
 
-          <div class="flex items-center gap-1 mr-auto">
-            <span v-if="task.attachments?.length > 0" class="text-[11px] text-slate-400 ml-1 font-bold">📎 {{ task.attachments.length }}</span>
-            
-            <!-- Copy Title Button -->
-            <button
-              @click="copyTaskTitle(task.title)"
-              class="min-h-[44px] min-w-[44px] p-2.5 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-slate-800 transition cursor-pointer flex items-center justify-center text-xs"
-              title="نسخ عنوان المهمة" aria-label="نسخ عنوان المهمة"
-            >
-              📋
-            </button>
+          <span v-if="task.attachments?.length > 0" class="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-bold">
+            📎 {{ task.attachments.length }}
+          </span>
+        </div>
 
-            <!-- Quick Edit Button (min 44px hit target) -->
-            <button
-              @click="openEditTask(task.id)"
-              class="min-h-[44px] min-w-[44px] p-2.5 rounded-xl text-slate-500 hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-slate-800 transition cursor-pointer flex items-center justify-center"
-              title="تعديل المهمة" aria-label="تعديل المهمة"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-              </svg>
-            </button>
+        <!-- Footer Action Strip: Clean, Balanced Touch Targets -->
+        <div class="grid grid-cols-3 gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800" @click.stop>
+          <button
+            @click="openEditTask(task.id)"
+            class="min-h-[44px] px-2 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-700 dark:text-violet-300 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+            title="تعديل المهمة" aria-label="تعديل المهمة"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+            </svg>
+            <span>تعديل</span>
+          </button>
 
-            <!-- Delete Trigger (min 44px hit target) -->
-            <button
-              @click="deleteSingleTask(task.id)"
-              class="min-h-[44px] min-w-[44px] p-2.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-800 transition cursor-pointer flex items-center justify-center"
-              title="حذف المهمة" aria-label="حذف المهمة"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4.5 w-4.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-            </button>
-          </div>
+          <button
+            @click="copyTaskTitle(task.title)"
+            class="min-h-[44px] px-2 rounded-xl bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+            title="نسخ عنوان المهمة" aria-label="نسخ عنوان المهمة"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <span>نسخ</span>
+          </button>
+
+          <button
+            @click="deleteSingleTask(task.id)"
+            class="min-h-[44px] px-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/25 hover:bg-rose-100 dark:hover:bg-rose-950/45 text-rose-600 dark:text-rose-400 text-xs font-bold transition cursor-pointer flex items-center justify-center gap-1.5"
+            title="حذف المهمة" aria-label="حذف المهمة"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+            <span>حذف</span>
+          </button>
         </div>
       </div>
     </div>

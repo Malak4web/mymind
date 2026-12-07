@@ -1841,8 +1841,8 @@ const handleDeleteDailyNote = (noteId) => {
           <input
             v-model="dailyTaskSearchQuery"
             type="text"
-            placeholder="بحث..."
-            class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 text-xs font-semibold border border-slate-200 dark:border-slate-700 focus:outline-none w-28 sm:w-44 min-h-[44px] sm:min-h-[44px]"
+            placeholder="بحث في المهام والملاحظات..."
+            class="flex-1 sm:flex-none px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 text-xs font-semibold border border-slate-200 dark:border-slate-700 focus:outline-none sm:w-48 min-h-[44px]"
           />
         </div>
       </div>
@@ -1892,19 +1892,19 @@ const handleDeleteDailyNote = (noteId) => {
           @drop="handleDailyTaskDrop($event, task)"
           @dragend="handleDailyTaskDragEnd"
           :class="[
-            'group relative p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all duration-300 flex items-center justify-between gap-3 sm:gap-4 glass-card-hover',
+            'group relative p-3.5 sm:p-4 rounded-2xl border transition-all duration-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 glass-card-hover',
             String(draggedDailyTaskId) === String(task.id) ? 'opacity-50 scale-[0.99]' : '',
             String(dragOverDailyTaskId) === String(task.id) ? 'border-violet-500 ring-2 ring-violet-500/25 -translate-y-0.5' : '',
             task.completed
               ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200/60 dark:border-emerald-900/40 opacity-80'
-              : 'bg-white/80 dark:bg-slate-900/80 border-slate-200/70 dark:border-slate-800 shadow-sm hover:shadow-md'
+              : 'bg-white dark:bg-slate-900/90 border-slate-200/80 dark:border-slate-800 shadow-sm hover:shadow-md'
           ]"
         >
-          <!-- Left side: Drag Handle, Checkbox & Title & Badges -->
-          <div class="flex items-start gap-2 sm:gap-3 min-w-0 flex-1">
-            <!-- Drag Handle -->
+          <!-- Primary Content: Drag Handle (desktop), Checkbox, Full-Width Title, Pills & Note -->
+          <div class="flex items-start gap-2.5 sm:gap-3 min-w-0 flex-1 w-full">
+            <!-- Drag Handle (Desktop only) -->
             <div
-              class="pt-1 text-slate-300 dark:text-slate-600 hover:text-violet-500 dark:hover:text-violet-400 cursor-grab active:cursor-grabbing shrink-0 select-none transition"
+              class="hidden sm:block pt-1 text-slate-300 dark:text-slate-600 hover:text-violet-500 dark:hover:text-violet-400 cursor-grab active:cursor-grabbing shrink-0 select-none transition"
               title="اسحب لإعادة الترتيب"
               aria-label="اسحب لإعادة الترتيب"
             >
@@ -1917,7 +1917,7 @@ const handleDeleteDailyNote = (noteId) => {
             <button
               @click="handleToggleDailyTask(task.id)"
               :class="[
-                'w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all duration-300 shrink-0 cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-[44px] sm:min-w-[44px] -m-1.5 p-1.5',
+                'w-6 h-6 rounded-lg border-2 flex items-center justify-center transition-all duration-300 shrink-0 cursor-pointer min-h-[44px] min-w-[44px] -m-1.5 p-1.5',
                 task.completed
                   ? 'bg-emerald-500 border-emerald-500 text-white shadow-sm shadow-emerald-500/30'
                   : 'border-slate-300 dark:border-slate-600 hover:border-violet-500 text-transparent'
@@ -1929,29 +1929,27 @@ const handleDeleteDailyNote = (noteId) => {
               </svg>
             </button>
 
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-0.5 sm:mb-1">
-                <!-- Task Title -->
-                <span
-                  @dblclick="openEditDailyTaskModal(task)"
-                  :class="[
-                    'text-xs sm:text-base font-extrabold tracking-tight transition-all leading-tight',
-                    task.completed
-                      ? 'line-through text-slate-400 dark:text-slate-500'
-                      : 'text-slate-900 dark:text-white'
-                  ]"
-                >
-                  {{ task.title }}
-                </span>
+            <div class="min-w-0 flex-1 space-y-2">
+              <!-- Task Title (Full readable width on mobile) -->
+              <div
+                @dblclick="openEditDailyTaskModal(task)"
+                :class="[
+                  'text-[15px] sm:text-base font-extrabold tracking-tight transition-all leading-relaxed break-words',
+                  task.completed
+                    ? 'line-through text-slate-400 dark:text-slate-500'
+                    : 'text-slate-900 dark:text-white'
+                ]"
+              >
+                {{ task.title }}
               </div>
 
               <!-- Metadata Pills (Category, Priority, Time) -->
-              <div class="flex flex-wrap items-center gap-1 sm:gap-2 text-[10px] sm:text-[11px] font-bold">
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
                 <!-- Category Pill (click to filter) -->
                 <button
                   type="button"
                   @click.stop="dailyTaskCategoryFilter = dailyTaskCategoryFilter === (task.category || 'عام') ? 'all' : (task.category || 'عام')"
-                  class="px-2 py-0.5 rounded-md bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 border border-violet-500/20 transition cursor-pointer"
+                  class="px-2.5 py-0.5 rounded-lg bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 border border-violet-500/20 transition cursor-pointer"
                   title="تصفية حسب هذا التصنيف"
                 >
                   🏷️ {{ task.category || 'عام' }}
@@ -1960,7 +1958,7 @@ const handleDeleteDailyNote = (noteId) => {
                 <!-- Priority Pill -->
                 <span
                   :class="[
-                    'px-1.5 py-0.5 rounded-md border',
+                    'px-2 py-0.5 rounded-lg border',
                     task.priority === 'عالية' ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20' :
                     task.priority === 'منخفضة' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' :
                     'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
@@ -1970,7 +1968,7 @@ const handleDeleteDailyNote = (noteId) => {
                 </span>
 
                 <!-- Optional Due Time -->
-                <span v-if="task.dueTime" class="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 flex items-center gap-1">
+                <span v-if="task.dueTime" class="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 flex items-center gap-1">
                   ⏰ {{ task.dueTime }}
                 </span>
 
@@ -1979,7 +1977,7 @@ const handleDeleteDailyNote = (noteId) => {
                   v-if="task.reminderAt"
                   @click.stop="openReminderModal(task)"
                   type="button"
-                  class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1 font-bold hover:bg-amber-500/25 transition cursor-pointer"
+                  class="px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1 font-bold hover:bg-amber-500/25 transition cursor-pointer"
                   title="تعديل موعد التذكير"
                 >
                   <span class="animate-pulse">🔔</span>
@@ -1991,7 +1989,7 @@ const handleDeleteDailyNote = (noteId) => {
               <div
                 v-if="task.notes"
                 @click.stop="openEditDailyTaskModal(task)"
-                class="mt-2 px-2.5 py-1.5 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/40 text-[11px] sm:text-xs text-slate-700 dark:text-slate-300 font-medium whitespace-pre-line cursor-pointer hover:bg-amber-50 dark:hover:bg-amber-950/35 transition flex items-start gap-1.5"
+                class="px-3 py-2 rounded-xl bg-amber-50/75 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-800/40 text-xs text-slate-700 dark:text-slate-300 font-medium whitespace-pre-line cursor-pointer hover:bg-amber-50 dark:hover:bg-amber-950/35 transition flex items-start gap-2 leading-relaxed"
                 title="انقر لتعديل الملاحظة"
               >
                 <span class="shrink-0">📝</span>
@@ -2000,60 +1998,64 @@ const handleDeleteDailyNote = (noteId) => {
             </div>
           </div>
 
-          <!-- Right side: Actions -->
-          <div class="flex items-center gap-1 shrink-0">
-            <!-- Mobile Touch Reorder Up/Down Buttons -->
-            <div class="flex sm:hidden flex-col gap-0.5">
+          <!-- Actions Bar (Clean bottom strip on mobile, inline on desktop) -->
+          <div class="flex items-center justify-between sm:justify-end gap-1.5 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800/70 w-full sm:w-auto shrink-0">
+            <!-- Mobile Touch Reorder Pill -->
+            <div class="flex sm:hidden items-center gap-1 bg-slate-100/80 dark:bg-slate-800/80 rounded-xl p-0.5 border border-slate-200/60 dark:border-slate-700/60">
               <button
                 @click.stop="moveDailyTaskByOffset(task.id, -1)"
                 type="button"
-                class="w-7 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-violet-600 flex items-center justify-center text-[10px] font-bold cursor-pointer"
+                class="min-h-[44px] min-w-[44px] rounded-lg text-slate-500 hover:text-violet-600 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-xs font-extrabold cursor-pointer transition"
                 title="نقل لأعلى" aria-label="نقل لأعلى"
               >▲</button>
+              <div class="w-px h-4 bg-slate-200 dark:bg-slate-700"></div>
               <button
                 @click.stop="moveDailyTaskByOffset(task.id, 1)"
                 type="button"
-                class="w-7 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-violet-600 flex items-center justify-center text-[10px] font-bold cursor-pointer"
+                class="min-h-[44px] min-w-[44px] rounded-lg text-slate-500 hover:text-violet-600 hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-xs font-extrabold cursor-pointer transition"
                 title="نقل لأسفل" aria-label="نقل لأسفل"
               >▼</button>
             </div>
 
-            <!-- Edit & Note Button -->
-            <button
-              @click.stop="openEditDailyTaskModal(task)"
-              type="button"
-              :class="[
-                'p-1.5 sm:p-2 rounded-xl transition cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center',
-                task.notes
-                  ? 'text-violet-600 dark:text-violet-400 bg-violet-50/80 dark:bg-violet-950/30 hover:bg-violet-100 dark:hover:bg-violet-950/50'
-                  : 'text-slate-400 hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-950/30'
-              ]"
-              title="تعديل المهمة وإضافة ملاحظة" aria-label="تعديل المهمة وإضافة ملاحظة"
-            >
-              ✏️
-            </button>
+            <div class="flex items-center gap-1">
+              <!-- Edit & Note Button -->
+              <button
+                @click.stop="openEditDailyTaskModal(task)"
+                type="button"
+                :class="[
+                  'px-2.5 sm:px-2 py-1.5 rounded-xl transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 text-xs font-bold',
+                  task.notes
+                    ? 'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 hover:bg-violet-100 dark:hover:bg-violet-950/60 border border-violet-200/60 dark:border-violet-800/40'
+                    : 'text-slate-500 dark:text-slate-400 bg-slate-50 sm:bg-transparent dark:bg-slate-800/50 sm:dark:bg-transparent hover:text-violet-600 hover:bg-violet-50 dark:hover:bg-violet-950/30'
+                ]"
+                title="تعديل المهمة وإضافة ملاحظة" aria-label="تعديل المهمة وإضافة ملاحظة"
+              >
+                <span>✏️</span>
+                <span class="sm:hidden">{{ task.notes ? 'نوت' : 'تعديل' }}</span>
+              </button>
 
-            <!-- Set Reminder Button (if not already set) -->
-            <button
-              v-if="!task.reminderAt"
-              @click.stop="openReminderModal(task)"
-              type="button"
-              class="p-1.5 sm:p-2 rounded-xl text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center"
-              title="ضبط تذكير" aria-label="ضبط تذكير"
-            >
-              🔔
-            </button>
+              <!-- Set Reminder Button (if not already set) -->
+              <button
+                v-if="!task.reminderAt"
+                @click.stop="openReminderModal(task)"
+                type="button"
+                class="p-2 rounded-xl text-slate-400 hover:text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
+                title="ضبط تذكير" aria-label="ضبط تذكير"
+              >
+                🔔
+              </button>
 
-            <!-- Delete Button -->
-            <button
-              @click="handleDeleteDailyTask(task.id)"
-              class="p-1.5 sm:p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer min-h-[44px] min-w-[44px] sm:min-h-[44px] sm:min-w-[44px] flex items-center justify-center"
-              title="حذف المهمة" aria-label="حذف المهمة"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-              </svg>
-            </button>
+              <!-- Delete Button -->
+              <button
+                @click="handleDeleteDailyTask(task.id)"
+                class="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition cursor-pointer min-h-[44px] min-w-[44px] flex items-center justify-center"
+                title="حذف المهمة" aria-label="حذف المهمة"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
       </div>
