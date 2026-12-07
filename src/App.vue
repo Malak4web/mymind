@@ -143,11 +143,28 @@ const goToSettings = () => {
   store.activeView = 'settings'
 }
 
+const ROUTINE_TAB_HASHES = [
+  '#routines',
+  '#habits',
+  '#routines/habits',
+  '#journal',
+  '#daily-tasks',
+  '#routines/journal',
+  '#ideas',
+  '#routines/ideas',
+  '#challenges',
+  '#routines/challenges'
+]
+
+const isRoutineHash = (hash) => ROUTINE_TAB_HASHES.includes(hash)
+
 const setView = (view) => {
   store.activeView = view
   if (view === 'routines') {
     activeHabitId.value = null
-    window.location.hash = '#routines'
+    if (!isRoutineHash(window.location.hash)) {
+      window.location.hash = '#habits'
+    }
   } else if (view === 'social') {
     window.location.hash = '#social'
   } else if (view === 'settings') {
@@ -195,7 +212,7 @@ const handleHashChange = () => {
 
   activeHabitId.value = null
 
-  if (hash === '#routines' || hash === '#habits') {
+  if (isRoutineHash(hash)) {
     store.activeView = 'routines'
   } else if (hash === '#social' || hash === '#social-media') {
     store.activeView = 'social'
@@ -238,7 +255,7 @@ watch(() => store.projects.length, (newLen) => {
           store.activeProjectId = projId
         }
       }
-    } else if (hash.startsWith('#routines') || hash.startsWith('#habit-')) {
+    } else if (isRoutineHash(hash) || hash.startsWith('#routines') || hash.startsWith('#habit-')) {
       handleHashChange()
     }
   }

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { store } from '../store'
 import MobileBottomSheet from './MobileBottomSheet.vue'
 import IdeasBoard from './IdeasBoard.vue'
@@ -392,8 +392,54 @@ const activeHabitCompletionPercentage = computed(() => {
   return Math.round((completedCount / days.length) * 100)
 })
 
-// Navigation Tab State (العادات vs اليوميات)
-const activeTab = ref('habits') // 'habits' | 'journal'
+// Navigation Tab State with dedicated URL hash per tab
+const TAB_TO_HASH = {
+  habits: '#habits',
+  journal: '#journal',
+  ideas: '#ideas',
+  challenges: '#challenges'
+}
+
+const getTabFromHash = (hash) => {
+  if (hash === '#journal' || hash === '#daily-tasks' || hash === '#routines/journal') return 'journal'
+  if (hash === '#ideas' || hash === '#routines/ideas') return 'ideas'
+  if (hash === '#challenges' || hash === '#routines/challenges') return 'challenges'
+  if (hash === '#habits' || hash === '#routines' || hash === '#routines/habits') return 'habits'
+  return null
+}
+
+const initialHashTab = typeof window !== 'undefined' ? getTabFromHash(window.location.hash) : null
+const activeTab = ref(initialHashTab || 'habits') // 'habits' | 'journal' | 'ideas' | 'challenges'
+
+const syncTabFromHash = () => {
+  if (typeof window === 'undefined') return
+  const tab = getTabFromHash(window.location.hash)
+  if (tab && activeTab.value !== tab) {
+    activeTab.value = tab
+  }
+}
+
+watch(activeTab, (newTab) => {
+  if (typeof window === 'undefined') return
+  const targetHash = TAB_TO_HASH[newTab]
+  if (targetHash && window.location.hash !== targetHash && !window.location.hash.startsWith('#routines/habit-')) {
+    window.location.hash = targetHash
+  }
+})
+
+onMounted(() => {
+  if (typeof window === 'undefined') return
+  syncTabFromHash()
+  if (!window.location.hash || window.location.hash === '#routines') {
+    window.location.hash = TAB_TO_HASH[activeTab.value] || '#habits'
+  }
+  window.addEventListener('hashchange', syncTabFromHash)
+})
+
+onUnmounted(() => {
+  if (typeof window === 'undefined') return
+  window.removeEventListener('hashchange', syncTabFromHash)
+})
 
 // Daily Quick Tasks State & Helpers
 const newDailyTaskTitle = ref('')

@@ -6,6 +6,7 @@ import { store } from '../store.js'
 describe('DailyRoutines.vue Component Tests', () => {
   beforeEach(() => {
     localStorage.clear()
+    window.location.hash = ''
     vi.restoreAllMocks()
 
     // Mock navigator.vibrate if not present in test jsdom env
