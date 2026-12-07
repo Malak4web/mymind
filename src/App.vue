@@ -27,6 +27,13 @@ const activeHabitId = ref(null)
 const showMobileProjectsSheet = ref(false)
 const showMobileMoreSheet = ref(false)
 const isShortcutsModalOpen = ref(false)
+const isRefreshingApp = ref(false)
+
+const handleMobileRefresh = () => {
+  if (isRefreshingApp.value) return
+  isRefreshingApp.value = true
+  window.location.reload()
+}
 
 // Quick Search Modal state (Ctrl+K)
 const isQuickSearchOpen = ref(false)
@@ -699,8 +706,19 @@ watch(() => store.projects.length, (newLen) => {
           </svg>
         </button>
 
-        <!-- Left: Quick Actions (Search, Create Task/Post, Notifications) -->
-        <div class="flex items-center gap-1 shrink-0">
+        <!-- Left: Quick Actions (Refresh, Search, Create Task/Post, Notifications) -->
+        <div class="flex items-center gap-0.5 shrink-0">
+          <button 
+            @click="handleMobileRefresh"
+            :disabled="isRefreshingApp"
+            class="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer shrink-0 active:scale-95"
+            title="تحديث التطبيق" aria-label="تحديث التطبيق"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" :class="['h-4.5 w-4.5', isRefreshingApp ? 'animate-spin text-violet-600' : '']" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+          </button>
+
           <button 
             @click="isQuickSearchOpen = true"
             class="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-violet-600 dark:hover:text-violet-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition cursor-pointer shrink-0"
@@ -1067,6 +1085,14 @@ watch(() => store.projects.length, (newLen) => {
                 <span class="text-xs font-bold text-slate-800 dark:text-slate-200">إدارة السوشيال ميديا</span>
               </div>
               <span class="text-[11px] font-bold text-violet-600 dark:text-violet-400">جدولة ونشر</span>
+            </button>
+
+            <button 
+              @click="handleMobileRefresh" 
+              class="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-800 text-right flex items-center justify-between col-span-2 cursor-pointer"
+            >
+              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">تحديث التطبيق والبيانات (Refresh)</span>
+              <span class="text-xs font-bold text-violet-600 dark:text-violet-400">🔄 تحديث</span>
             </button>
 
             <button 
