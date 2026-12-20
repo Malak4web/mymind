@@ -272,17 +272,18 @@ describe('Milestone 2 Stress Tests: Desktop Layout & Wide-screen Architecture', 
   })
 
   describe('4. Quick Search View Context in App.vue', () => {
-    it('switches store.activeView to kanban when selecting a task search result from settings or routines', async () => {
+    it('switches store.activeView to project tasks when selecting a task search result from settings or routines', async () => {
       store.activeView = 'settings'
       const wrapper = mount(App, { shallow: true })
       wrapper.vm.selectSearchResult({ id: 101, projectId: 1, title: 'مهمة فحص الواجهة' }, 'task')
-      expect(store.activeView).toBe('kanban')
+      expect(store.activeView).toBe('project')
+      expect(store.activeProjectSection).toBe('tasks')
       expect(store.isInspectorOpen).toBe(true)
       expect(store.activeInspectorTaskId).toBe(101)
 
       store.activeView = 'routines'
       wrapper.vm.selectSearchResult({ id: 101, projectId: 1, title: 'مهمة فحص الواجهة' }, 'task')
-      expect(store.activeView).toBe('kanban')
+      expect(store.activeView).toBe('project')
     })
   })
 })

@@ -11,12 +11,33 @@ class Project extends Model
 {
     use SoftDeletes;
 
-    protected $fillable = ['user_id', 'name', 'description', 'statuses', 'completed_status', 'separators', 'column_orders', 'is_deleted', 'category_id'];
+    public const DEFAULT_MODULES = ['ai_context', 'tasks', 'knowledge', 'resources'];
+
+    protected $fillable = [
+        'user_id',
+        'name',
+        'description',
+        'ai_brief',
+        'statuses',
+        'completed_status',
+        'separators',
+        'column_orders',
+        'modules',
+        'resources',
+        'accent_color',
+        'icon',
+        'last_activity_at',
+        'is_deleted',
+        'category_id',
+    ];
 
     protected $casts = [
         'statuses' => 'array',
         'separators' => 'array',
         'column_orders' => 'array',
+        'modules' => 'array',
+        'resources' => 'array',
+        'last_activity_at' => 'datetime',
         'is_deleted' => 'boolean',
     ];
 
@@ -34,6 +55,15 @@ class Project extends Model
             }
             if (empty($project->column_orders)) {
                 $project->column_orders = [];
+            }
+            if (empty($project->modules)) {
+                $project->modules = self::DEFAULT_MODULES;
+            }
+            if (empty($project->resources)) {
+                $project->resources = [];
+            }
+            if (empty($project->last_activity_at)) {
+                $project->last_activity_at = now();
             }
             if (empty($project->user_id) && auth()->check()) {
                 $project->user_id = auth()->id();

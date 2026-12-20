@@ -785,6 +785,23 @@ const handleCreateDailyTask = () => {
     reminderRepeat: newDailyTaskReminderRepeat.value || 'none'
   })
 
+  // Auto-link to a matching project when the user writes #ProjectName in DailyRoutines
+  const tagMatch = title.match(/#([^\s#]+)/)
+  if (tagMatch && Array.isArray(store.projects) && store.projects.length > 0) {
+    const query = tagMatch[1].toLowerCase()
+    const matchedProj = store.projects.find(p => !p.isDeleted && p.name && p.name.toLowerCase().includes(query))
+    if (matchedProj && typeof store.quickCaptureItem === 'function') {
+      const cleanTaskTitle = title.replace(tagMatch[0], '').trim() || title
+      store.quickCaptureItem({
+        title: cleanTaskTitle,
+        projectId: matchedProj.id,
+        dueDate: selectedDateKey.value || null,
+        priority: newDailyTaskPriority.value === 'عالية' ? 'عاجل' : newDailyTaskPriority.value === 'منخفضة' ? 'منخفض' : 'متوسط',
+        alsoAddToToday: false
+      })
+    }
+  }
+
   newDailyTaskTitle.value = ''
   newDailyTaskTime.value = ''
   newDailyTaskReminderTime.value = ''

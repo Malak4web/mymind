@@ -5,19 +5,19 @@ import { store } from '../store.js'
 
 describe('Navbar and Navigation Component Tests', () => {
   beforeEach(() => {
-    store.activeView = 'kanban'
+    store.activeView = 'home'
     store.notifications = []
   })
 
-  it('renders navigation tabs for MobileBottomNav', () => {
+  it('renders streamlined mobile-first navigation tabs for MobileBottomNav', () => {
     const wrapper = mount(MobileBottomNav, {
       props: { showProjectsSheet: false, showMoreSheet: false }
     })
-    expect(wrapper.text()).toContain('اللوحة')
-    expect(wrapper.text()).toContain('الجدول')
-    expect(wrapper.text()).toContain('يومياتي')
     expect(wrapper.text()).toContain('المشاريع')
+    expect(wrapper.text()).toContain('يومياتي')
+    expect(wrapper.text()).toContain('التقويم')
     expect(wrapper.text()).toContain('المزيد')
+    expect(wrapper.find('button[aria-label="إضافة سريعة لمهمة"]').exists()).toBe(true)
   })
 
   it('emits set-view event when clicking navigation tabs', async () => {
@@ -25,23 +25,27 @@ describe('Navbar and Navigation Component Tests', () => {
       props: { showProjectsSheet: false, showMoreSheet: false }
     })
 
-    const listTab = wrapper.findAll('button').find(b => b.text().includes('الجدول'))
-    expect(listTab).toBeTruthy()
-    await listTab.trigger('click')
+    const routinesTab = wrapper.findAll('button').find(b => b.text().includes('يومياتي'))
+    expect(routinesTab).toBeTruthy()
+    await routinesTab.trigger('click')
 
     expect(wrapper.emitted('set-view')).toBeTruthy()
-    expect(wrapper.emitted('set-view')[0]).toEqual(['list'])
+    expect(wrapper.emitted('set-view')[0]).toEqual(['routines'])
   })
 
-  it('emits update:showProjectsSheet when clicking projects trigger button', async () => {
+  it('emits set-view home when clicking projects tab and opens more sheet on more button', async () => {
     const wrapper = mount(MobileBottomNav, {
       props: { showProjectsSheet: false, showMoreSheet: false }
     })
 
     const projectsBtn = wrapper.findAll('button').find(b => b.text().includes('المشاريع'))
     await projectsBtn.trigger('click')
+    expect(wrapper.emitted('set-view')[0]).toEqual(['home'])
 
-    expect(wrapper.emitted('update:showProjectsSheet')).toBeTruthy()
-    expect(wrapper.emitted('update:showProjectsSheet')[0]).toEqual([true])
+    const moreBtn = wrapper.findAll('button').find(b => b.text().includes('المزيد'))
+    await moreBtn.trigger('click')
+    const moreEmits = wrapper.emitted('update:showMoreSheet')
+    expect(moreEmits).toBeTruthy()
+    expect(moreEmits[moreEmits.length - 1]).toEqual([true])
   })
 })

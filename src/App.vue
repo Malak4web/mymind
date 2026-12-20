@@ -4,6 +4,9 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, watch, ref } fr
 
 // Core eagerly loaded shell components
 import ProjectPanel from './components/ProjectPanel.vue'
+import BentoHome from './components/BentoHome.vue'
+import ProjectWall from './components/ProjectWall.vue'
+import QuickCaptureModal from './components/QuickCaptureModal.vue'
 import NotificationCenter from './components/NotificationCenter.vue'
 import TaskModal from './components/TaskModal.vue'
 import TaskBoard from './components/TaskBoard.vue'
@@ -86,6 +89,7 @@ const handleGlobalKeyDown = (e) => {
     e.preventDefault()
     isQuickSearchOpen.value = !isQuickSearchOpen.value
   } else if (e.key === 'Escape') {
+    if (store.isQuickCaptureOpen) store.closeQuickCapture()
     if (isQuickSearchOpen.value) isQuickSearchOpen.value = false
     if (isUserMenuOpen.value) isUserMenuOpen.value = false
     if (isShortcutsModalOpen.value) isShortcutsModalOpen.value = false
@@ -94,15 +98,16 @@ const handleGlobalKeyDown = (e) => {
     if (e.key === '?') {
       e.preventDefault()
       isShortcutsModalOpen.value = !isShortcutsModalOpen.value
+    } else if (e.key.toLowerCase() === 'n') {
+      e.preventDefault()
+      store.openQuickCapture(store.activeView === 'project' ? store.activeProjectId : null)
     } else if (e.key === '1') {
-      setView('kanban')
+      setView('home')
     } else if (e.key === '2') {
-      setView('list')
+      setView('routines')
     } else if (e.key === '3') {
       setView('calendar')
     } else if (e.key === '4') {
-      setView('routines')
-    } else if (e.key === '5') {
       setView('social')
     }
   }
@@ -122,12 +127,11 @@ const selectSearchResult = (item, type) => {
   isQuickSearchOpen.value = false
   quickSearchQuery.value = ''
   if (type === 'project') {
-    store.activeProjectId = item.id
+    store.openProjectWall(item.id)
   } else if (type === 'task') {
-    if (store.activeView === 'settings' || store.activeView === 'routines' || store.activeView === 'social') {
-      store.activeView = 'kanban'
+    if (item.projectId) {
+      store.openProjectWall(item.projectId, 'tasks')
     }
-    if (item.projectId) store.activeProjectId = item.projectId
     store.openTaskInspector(item.id)
   }
 }
@@ -137,8 +141,7 @@ const triggerQuickCreate = () => {
     window.dispatchEvent(new CustomEvent('open-social-composer'))
     return
   }
-  store.selectedTaskIdForModal = null
-  store.isTaskModalOpen = true
+  store.openQuickCapture(store.activeView === 'project' ? store.activeProjectId : null)
 }
 
 // Touch swipe gesture handlers for bottom sheets
@@ -192,7 +195,10 @@ const isRoutineHash = (hash) => ROUTINE_TAB_HASHES.includes(hash)
 
 const setView = (view) => {
   store.activeView = view
-  if (view === 'routines') {
+  if (view === 'home') {
+    store.activeProjectSection = null
+    window.location.hash = '#home'
+  } else if (view === 'routines') {
     activeHabitId.value = null
     if (!isRoutineHash(window.location.hash)) {
       window.location.hash = '#habits'
@@ -201,14 +207,23 @@ const setView = (view) => {
     window.location.hash = '#social'
   } else if (view === 'settings') {
     window.location.hash = '#settings-users'
+  } else if (view === 'calendar') {
+    window.location.hash = '#calendar'
   } else if (store.activeProjectId) {
     window.location.hash = `#project-${store.activeProjectId}`
   }
 }
 
+const openRoutineSection = (hash) => {
+  showMobileMoreSheet.value = false
+  activeHabitId.value = null
+  store.activeView = 'routines'
+  window.location.hash = hash
+}
+
 // Sync changes of activeProjectId to hash
 watch(() => store.activeProjectId, (newId) => {
-  if (newId && store.activeView !== 'settings' && store.activeView !== 'routines' && store.activeView !== 'social') {
+  if (newId && store.activeView === 'project') {
     window.location.hash = `#project-${newId}`
   }
 })
@@ -248,15 +263,15 @@ const handleHashChange = () => {
     store.activeView = 'routines'
   } else if (hash === '#social' || hash === '#social-media') {
     store.activeView = 'social'
+  } else if (hash === '#calendar') {
+    store.activeView = 'calendar'
+  } else if (hash === '#home' || hash === '') {
+    store.activeView = 'home'
+    store.activeProjectSection = null
   } else if (hash.startsWith('#project-')) {
     const projId = parseInt(hash.replace('#project-', ''))
     if (!isNaN(projId)) {
-      if (store.activeProjectId !== projId) {
-        store.activeProjectId = projId
-      }
-      if (store.activeView === 'settings' || store.activeView === 'routines' || store.activeView === 'social') {
-        store.activeView = 'kanban'
-      }
+      store.openProjectWall(projId)
     }
   } else if (hash.startsWith('#settings-')) {
     store.activeView = 'settings'
@@ -354,14 +369,14 @@ watch(() => store.projects.length, (newLen) => {
           </button>
 
           <!-- Brand Mark (Unified SVG with Mobile) -->
-          <div class="flex items-center gap-2 shrink-0 select-none">
+          <button @click="setView('home')" class="flex items-center gap-2 shrink-0 select-none cursor-pointer">
             <div class="w-7 h-7 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-xs shadow-violet-500/20">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
               </svg>
             </div>
             <span class="font-black text-sm lg:text-base tracking-tight text-slate-900 dark:text-white">عقلي</span>
-          </div>
+          </button>
 
           <!-- Subtle Divider -->
           <span class="text-slate-300 dark:text-slate-700 shrink-0 font-light text-sm">/</span>
@@ -387,48 +402,48 @@ watch(() => store.projects.length, (newLen) => {
           </div>
         </div>
 
-        <!-- Zone 2 (Center): Focused Primary Workflow Segmented Tabs (5 Views) -->
+        <!-- Zone 2 (Center): Focused Primary Workflow Segmented Tabs (4 Views) -->
         <div class="flex items-center justify-center shrink min-w-0">
           <div class="bg-slate-100/70 dark:bg-slate-900/70 backdrop-blur-md border border-slate-200/60 dark:border-slate-800/70 p-1 rounded-2xl flex items-center gap-0.5 lg:gap-1 shadow-inner">
-            <!-- Kanban Tab -->
+            <!-- Projects Bento Home Tab -->
             <button 
-              @click="setView('kanban')" 
+              @click="setView('home')" 
               :class="[
-                'px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
-                store.activeView === 'kanban' 
-                  ? 'glass-tab-active text-slate-900 dark:text-white shadow-xs font-extrabold' 
+                'px-3 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
+                (store.activeView === 'home' || store.activeView === 'project')
+                  ? 'glass-tab-active text-violet-700 dark:text-violet-400 shadow-xs font-extrabold' 
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               ]"
-              title="لوحة المهام (Kanban)"
+              title="المشاريع (Bento Grid)"
             >
               <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7m0 10a2 2 0 002 2h2a2 2 0 002-2V7a2 2 0 00-2-2h-2a2 2 0 00-2 2" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
               </svg>
-              <span>اللوحة</span>
+              <span>المشاريع</span>
             </button>
 
-            <!-- List Tab -->
+            <!-- Routines Tab -->
             <button 
-              @click="setView('list')" 
+              @click="setView('routines')" 
               :class="[
-                'px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
-                store.activeView === 'list' 
-                  ? 'glass-tab-active text-slate-900 dark:text-white shadow-xs font-extrabold' 
+                'px-3 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
+                store.activeView === 'routines' 
+                  ? 'glass-tab-active text-violet-600 dark:text-violet-400 font-extrabold shadow-xs' 
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
               ]"
-              title="جدول المهام"
+              title="يومياتي والعادات والأفكار"
             >
               <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              <span>الجدول</span>
+              <span>يومياتي</span>
             </button>
 
             <!-- Calendar Tab -->
             <button 
               @click="setView('calendar')" 
               :class="[
-                'px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
+                'px-3 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
                 store.activeView === 'calendar' 
                   ? 'glass-tab-active text-slate-900 dark:text-white shadow-xs font-extrabold' 
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -441,28 +456,11 @@ watch(() => store.projects.length, (newLen) => {
               <span>التقويم</span>
             </button>
 
-            <!-- Routines Tab -->
-            <button 
-              @click="setView('routines')" 
-              :class="[
-                'px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
-                store.activeView === 'routines' 
-                  ? 'glass-tab-active text-violet-600 dark:text-violet-400 font-extrabold shadow-xs' 
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-              ]"
-              title="يومياتي والعادات اليومية"
-            >
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <span>يومياتي</span>
-            </button>
-
             <!-- Social Tab -->
             <button 
               @click="setView('social')" 
               :class="[
-                'px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
+                'px-3 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
                 store.activeView === 'social' 
                   ? 'glass-tab-active text-violet-600 dark:text-violet-400 font-extrabold shadow-xs' 
                   : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
@@ -775,9 +773,9 @@ watch(() => store.projects.length, (newLen) => {
         store.isFocusMode ? 'max-w-full w-full space-y-8' : 'grid grid-cols-1 md:grid-cols-12 gap-6 items-start xl:grid-cols-12'
       ]">
         
-        <!-- Left Sidebar: Project Settings (1 or 3 cols on xl) -->
+        <!-- Left Sidebar: Project Settings (hidden on Bento Home, Project Wall, settings, routines, social) -->
         <div 
-          v-if="!store.isFocusMode && store.activeView !== 'settings' && store.activeView !== 'routines' && store.activeView !== 'social'" 
+          v-if="!store.isFocusMode && !['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)" 
           :class="[
             'hidden md:block transition-all duration-300',
             store.isSidebarCollapsed ? 'xl:col-span-1 md:col-span-2' : 'xl:col-span-3 md:col-span-4'
@@ -786,11 +784,11 @@ watch(() => store.projects.length, (newLen) => {
           <ProjectPanel />
         </div>
 
-        <!-- Main Workspace Canvas: Dynamic 6 to 11 Columns -->
+        <!-- Main Workspace Canvas: Dynamic Columns -->
         <div :class="[
           store.isFocusMode 
             ? 'w-full space-y-8' 
-            : (store.activeView === 'settings' || store.activeView === 'routines' || store.activeView === 'social') 
+            : ['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)
               ? 'md:col-span-12' 
               : (store.isSidebarCollapsed && !store.isInspectorOpen) 
                 ? 'xl:col-span-11 md:col-span-10' 
@@ -802,8 +800,14 @@ watch(() => store.projects.length, (newLen) => {
           'space-y-8 transition-all duration-500'
         ]">
           
-          <!-- Selected Tasks / Routines / Social Component container -->
-          <div :class="[
+          <!-- Selected Workspace View -->
+          <div v-if="store.activeView === 'home'">
+            <BentoHome @set-view="setView" />
+          </div>
+          <div v-else-if="store.activeView === 'project'">
+            <ProjectWall @back-home="setView('home')" />
+          </div>
+          <div v-else :class="[
             'glass-card rounded-3xl transition-all duration-500',
             (store.activeView === 'routines' || store.activeView === 'social') ? 'p-1 sm:p-4 border-0 shadow-none bg-transparent dark:bg-transparent backdrop-blur-none' : 'p-2 sm:p-6',
             store.isFocusMode 
@@ -831,8 +835,8 @@ watch(() => store.projects.length, (newLen) => {
             </div>
           </div>
 
-          <!-- Project Documents and Notes Block - Hidden in settings / routines / social view -->
-          <div class="space-y-3.5" v-if="activeProject && store.activeView !== 'settings' && store.activeView !== 'routines' && store.activeView !== 'social'">
+          <!-- Project Documents and Notes Block - Legacy views only (now integrated inside ProjectWall) -->
+          <div class="space-y-3.5" v-if="activeProject && !['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)">
             <ProjectDocuments :key="store.activeProjectId" />
           </div>
 
@@ -930,8 +934,9 @@ watch(() => store.projects.length, (newLen) => {
       </div>
     </Transition>
 
-    <!-- Active Task Dialog -->
+    <!-- Active Task Dialog & Universal Quick Capture -->
     <TaskModal />
+    <QuickCaptureModal />
 
     <!-- Slide-out / Bottom Sheet Notifications Drawer -->
     <Transition name="sheet">
@@ -964,6 +969,7 @@ watch(() => store.projects.length, (newLen) => {
     <!-- ══════════════════════════════════════════════════════════ -->
     <!--  MOBILE APP FLOATING STICKY BOTTOM NAVIGATION BAR (md:hidden) -->
     <!-- ══════════════════════════════════════════════════════════ -->
+    <!-- Mobile Bottom Nav (now includes center + Quick Capture button) -->
     <MobileBottomNav 
       v-if="!store.isFocusMode" 
       class="md:hidden"
@@ -972,17 +978,6 @@ watch(() => store.projects.length, (newLen) => {
       @set-view="setView" 
       @quick-create="triggerQuickCreate"
     />
-
-    <!-- Mobile Floating Action Button (+) for Quick Task Creation -->
-    <button 
-      v-if="!store.isFocusMode && store.activeView !== 'settings' && store.activeView !== 'routines' && store.activeView !== 'social'"
-      @click="triggerQuickCreate"
-      class="md:hidden fixed above-nav left-4 z-float w-13 h-13 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-xl shadow-violet-600/35 flex items-center justify-center text-2xl font-black active:scale-95 transition-all duration-300 border border-white/20 cursor-pointer"
-      title="إضافة مهمة جديدة"
-      aria-label="إضافة مهمة جديدة"
-    >
-      +
-    </button>
 
     <!-- Mobile Projects Bottom Sheet Drawer -->
     <Transition name="sheet">
@@ -1074,6 +1069,22 @@ watch(() => store.projects.length, (newLen) => {
             >
               <span class="text-xs font-bold text-slate-800 dark:text-slate-200">الاحتفال بالإنجاز</span>
               <span class="text-xs font-bold">{{ store.celebrationsEnabled ? '🎉 مفعّل' : '🔇 صامت' }}</span>
+            </button>
+
+            <button 
+              @click="openRoutineSection('#ideas')" 
+              class="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-right flex items-center justify-between cursor-pointer"
+            >
+              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">💡 أفكاري</span>
+              <span class="text-[11px] font-bold text-amber-700 dark:text-amber-400">←</span>
+            </button>
+
+            <button 
+              @click="openRoutineSection('#challenges')" 
+              class="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/40 text-right flex items-center justify-between cursor-pointer"
+            >
+              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">🏆 التحديات</span>
+              <span class="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">←</span>
             </button>
 
             <button 

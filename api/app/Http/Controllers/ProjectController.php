@@ -42,6 +42,36 @@ class ProjectController extends Controller
                     $table->json('column_orders')->nullable()->after('separators');
                 });
             }
+            if (!Schema::hasColumn('projects', 'ai_brief')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->longText('ai_brief')->nullable()->after('description');
+                });
+            }
+            if (!Schema::hasColumn('projects', 'modules')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->json('modules')->nullable()->after('column_orders');
+                });
+            }
+            if (!Schema::hasColumn('projects', 'resources')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->json('resources')->nullable()->after('modules');
+                });
+            }
+            if (!Schema::hasColumn('projects', 'accent_color')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->string('accent_color', 32)->nullable()->after('resources');
+                });
+            }
+            if (!Schema::hasColumn('projects', 'icon')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->string('icon', 32)->nullable()->after('accent_color');
+                });
+            }
+            if (!Schema::hasColumn('projects', 'last_activity_at')) {
+                Schema::table('projects', function (Blueprint $table) {
+                    $table->timestamp('last_activity_at')->nullable()->after('icon')->index();
+                });
+            }
         } catch (\Throwable $e) {
             Log::error("Failed to ensure columns in projects: " . $e->getMessage());
         }
@@ -85,6 +115,11 @@ class ProjectController extends Controller
             $pData['completed_status'] = $p->completed_status ?? 'مكتمل';
             $pData['separators'] = $p->separators ?? [];
             $pData['column_orders'] = $p->column_orders ?? [];
+            $pData['ai_brief'] = $p->ai_brief ?? '';
+            $pData['modules'] = !empty($p->modules) ? $p->modules : Project::DEFAULT_MODULES;
+            $pData['resources'] = $p->resources ?? [];
+            $pData['accent_color'] = $p->accent_color ?? null;
+            $pData['icon'] = $p->icon ?? null;
 
             // Compute task status counts for this project
             $statusCounts = Task::where('project_id', $p->id)
@@ -94,6 +129,24 @@ class ProjectController extends Controller
                 ->all();
             $pData['task_counts'] = $statusCounts;
             $pData['total_tasks_count'] = (int)array_sum($statusCounts);
+            $completedCount = (int)($statusCounts[$pData['completed_status']] ?? 0);
+            $pData['open_tasks_count'] = max(0, $pData['total_tasks_count'] - $completedCount);
+
+            // Preview top 3 active tasks + last task update for activity ranking
+            $recentOpenTasks = Task::where('project_id', $p->id)
+                ->where('status', '!=', $pData['completed_status'])
+                ->orderByDesc('updated_at')
+                ->limit(3)
+                ->get(['id', 'title', 'status', 'priority', 'deadline', 'updated_at'])
+                ->toArray();
+            $pData['recent_tasks'] = $recentOpenTasks;
+
+            $latestTaskTime = Task::where('project_id', $p->id)->max('updated_at');
+            $pData['last_activity_at'] = $p->last_activity_at?->toISOString()
+                ?? ($latestTaskTime ? \Carbon\Carbon::parse($latestTaskTime)->toISOString() : $p->updated_at?->toISOString());
+
+            $pData['files_count'] = \App\Models\ProjectFile::where('project_id', $p->id)->count();
+            $pData['notes_count'] = \App\Models\Note::where('project_id', $p->id)->count();
 
             return $pData;
         });
@@ -109,12 +162,17 @@ class ProjectController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
+            'ai_brief' => 'nullable|string',
             'project_template_id' => 'nullable|integer',
             'status_source' => 'nullable|string|in:global,custom,empty',
             'custom_statuses' => 'nullable|array',
             'completed_status' => 'nullable|string',
             'separators' => 'nullable|array',
             'column_orders' => 'nullable|array',
+            'modules' => 'nullable|array',
+            'resources' => 'nullable|array',
+            'accent_color' => 'nullable|string|max:32',
+            'icon' => 'nullable|string|max:32',
             'category_id' => 'nullable|exists:project_categories,id',
             'member_ids' => 'nullable|array',
             'member_ids.*' => 'integer|exists:users,id'
@@ -154,10 +212,16 @@ class ProjectController extends Controller
                 'user_id' => $request->user()->id,
                 'name' => $validated['name'],
                 'description' => $validated['description'] ?? null,
+                'ai_brief' => $validated['ai_brief'] ?? null,
                 'statuses' => $statuses,
                 'completed_status' => $validated['completed_status'] ?? 'مكتمل',
                 'separators' => $validated['separators'] ?? [],
                 'column_orders' => $validated['column_orders'] ?? [],
+                'modules' => !empty($validated['modules']) ? $validated['modules'] : Project::DEFAULT_MODULES,
+                'resources' => $validated['resources'] ?? [],
+                'accent_color' => $validated['accent_color'] ?? null,
+                'icon' => $validated['icon'] ?? null,
+                'last_activity_at' => now(),
                 'category_id' => $validated['category_id'] ?? null
             ]);
 
@@ -294,19 +358,27 @@ class ProjectController extends Controller
         $this->assertPermission('manage-projects');
         
         $validated = $request->validate([
-            'name' => 'required|string|max:255',
+            'name' => 'sometimes|required|string|max:255',
             'description' => 'nullable|string',
+            'ai_brief' => 'nullable|string',
             'statuses' => 'nullable|array',
             'completed_status' => 'nullable|string',
             'separators' => 'nullable|array',
             'column_orders' => 'nullable|array',
+            'modules' => 'nullable|array',
+            'resources' => 'nullable|array',
+            'accent_color' => 'nullable|string|max:32',
+            'icon' => 'nullable|string|max:32',
             'category_id' => 'nullable|exists:project_categories,id',
             'member_ids' => 'nullable|array',
             'member_ids.*' => 'integer|exists:users,id'
         ]);
 
-        $this->assertOwnedCategory($request, $validated['category_id'] ?? null);
+        if (array_key_exists('category_id', $validated)) {
+            $this->assertOwnedCategory($request, $validated['category_id']);
+        }
 
+        $validated['last_activity_at'] = now();
         $project->update($validated);
 
         if ($request->has('member_ids') && is_array($request->member_ids)) {
@@ -318,6 +390,12 @@ class ProjectController extends Controller
         $pData['completed_status'] = $project->completed_status ?? 'مكتمل';
         $pData['separators'] = $project->separators ?? [];
         $pData['column_orders'] = $project->column_orders ?? [];
+        $pData['ai_brief'] = $project->ai_brief ?? '';
+        $pData['modules'] = !empty($project->modules) ? $project->modules : Project::DEFAULT_MODULES;
+        $pData['resources'] = $project->resources ?? [];
+        $pData['accent_color'] = $project->accent_color ?? null;
+        $pData['icon'] = $project->icon ?? null;
+        $pData['last_activity_at'] = $project->last_activity_at?->toISOString();
 
         try {
             broadcast(new DataChanged($request->user()->id, 'projects', (int)$id))->toOthers();
@@ -428,6 +506,105 @@ class ProjectController extends Controller
         }
 
         return response()->json($project);
+    }
+
+    /**
+     * AI-ready project context bundle (Claude/Gemini/GPT Projects & future MCP Server).
+     */
+    public function aiContext(Request $request, $id)
+    {
+        $this->ensureUserIdColumnExists();
+        $project = $this->authorizedProject($id);
+
+        $completedStatus = $project->completed_status ?? 'مكتمل';
+        $tasks = Task::where('project_id', $project->id)
+            ->orderByDesc('updated_at')
+            ->get(['id', 'title', 'description', 'status', 'priority', 'deadline', 'updated_at']);
+
+        $openTasks = $tasks->filter(fn($t) => $t->status !== $completedStatus)->values();
+        $notes = \App\Models\Note::where('project_id', $project->id)
+            ->orderByDesc('updated_at')
+            ->get(['id', 'title', 'content', 'updated_at']);
+        $files = \App\Models\ProjectFile::where('project_id', $project->id)
+            ->orderByDesc('created_at')
+            ->get(['id', 'name', 'mime_type', 'size', 'created_at']);
+        $resources = $project->resources ?? [];
+
+        $lines = [];
+        $lines[] = "# مشروع: {$project->name}";
+        if (!empty($project->description)) {
+            $lines[] = "> {$project->description}";
+        }
+        $lines[] = "";
+
+        if (!empty($project->ai_brief)) {
+            $lines[] = "## سياق وتعليمات المشروع (AI Brief)";
+            $lines[] = trim($project->ai_brief);
+            $lines[] = "";
+        }
+
+        if (!empty($resources)) {
+            $lines[] = "## الروابط والموارد السريعة";
+            foreach ($resources as $res) {
+                $title = $res['title'] ?? 'رابط';
+                $url = $res['url'] ?? '';
+                $note = !empty($res['note']) ? " — {$res['note']}" : '';
+                $lines[] = $url ? "- **{$title}**: {$url}{$note}" : "- **{$title}**{$note}";
+            }
+            $lines[] = "";
+        }
+
+        $lines[] = "## المهام المفتوحة ({$openTasks->count()})";
+        if ($openTasks->isEmpty()) {
+            $lines[] = "- لا توجد مهام مفتوحة حالياً.";
+        } else {
+            foreach ($openTasks as $t) {
+                $meta = array_filter([
+                    $t->status ? "الحالة: {$t->status}" : null,
+                    $t->priority ? "الأولوية: {$t->priority}" : null,
+                    $t->deadline ? "الموعد: {$t->deadline}" : null,
+                ]);
+                $metaStr = !empty($meta) ? ' (' . implode(' | ', $meta) . ')' : '';
+                $lines[] = "- [ ] **{$t->title}**{$metaStr}";
+                if (!empty($t->description)) {
+                    $lines[] = "  - " . str_replace("\n", " ", mb_substr(strip_tags($t->description), 0, 240));
+                }
+            }
+        }
+        $lines[] = "";
+
+        if ($notes->isNotEmpty()) {
+            $lines[] = "## مستندات وملاحظات المعرفة ({$notes->count()})";
+            foreach ($notes as $n) {
+                $lines[] = "### " . ($n->title ?: 'ملاحظة بدون عنوان');
+                $lines[] = trim(strip_tags((string) $n->content));
+                $lines[] = "";
+            }
+        }
+
+        if ($files->isNotEmpty()) {
+            $lines[] = "## الملفات المرفوعة ({$files->count()})";
+            foreach ($files as $f) {
+                $lines[] = "- {$f->name}";
+            }
+            $lines[] = "";
+        }
+
+        return response()->json([
+            'project' => [
+                'id' => $project->id,
+                'name' => $project->name,
+                'description' => $project->description,
+                'ai_brief' => $project->ai_brief ?? '',
+                'modules' => !empty($project->modules) ? $project->modules : Project::DEFAULT_MODULES,
+                'resources' => $resources,
+                'last_activity_at' => $project->last_activity_at?->toISOString(),
+            ],
+            'open_tasks' => $openTasks,
+            'notes' => $notes,
+            'files' => $files,
+            'markdown' => implode("\n", $lines),
+        ]);
     }
 
     /**

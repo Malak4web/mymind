@@ -65,6 +65,12 @@ class TaskController extends Controller
             'deadline' => $validated['deadline'] ?? null
         ]);
 
+        try {
+            $project->update(['last_activity_at' => now()]);
+        } catch (\Throwable $e) {
+            // Non-fatal if column not yet migrated
+        }
+
         broadcast(new DataChanged($request->user()->id, 'tasks', $task->project_id))->toOthers();
 
         return response()->json($task, 201);
@@ -120,6 +126,12 @@ class TaskController extends Controller
         }
 
         $task->update($validated);
+
+        try {
+            Project::whereKey($task->project_id)->update(['last_activity_at' => now()]);
+        } catch (\Throwable $e) {
+            // Non-fatal
+        }
 
         broadcast(new DataChanged($request->user()->id, 'tasks', $task->project_id))->toOthers();
 

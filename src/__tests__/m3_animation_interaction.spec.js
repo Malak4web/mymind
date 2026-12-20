@@ -150,9 +150,9 @@ describe('Milestone 3 Animation Performance & Interaction Empirical Tests', () =
     expect(quickAddBtn.classes()).toContain('hover:-translate-y-0.5')
     expect(quickAddBtn.classes()).toContain('hover:shadow-glass-glow')
 
-    // Navigation view tabs
+    // Navigation view tabs (4 primary tabs: Projects, Routines, Calendar, Social)
     const tabButtons = wrapper.findAll('div.backdrop-blur-md button')
-    expect(tabButtons.length).toBeGreaterThanOrEqual(5)
+    expect(tabButtons.length).toBeGreaterThanOrEqual(4)
     tabButtons.forEach(tab => {
       expect(tab.classes()).toContain('btn-touch-active')
     })

@@ -98,7 +98,10 @@ export const store = reactive({
   // Navigation and UI States
   activeProjectId: null,
   activeCategoryId: null,
-  activeView: 'kanban',
+  activeView: 'home',
+  activeProjectSection: null,
+  isQuickCaptureOpen: false,
+  quickCapturePrefillProjectId: null,
   isFocusMode: false,
   theme: localStorage.getItem('mymind_theme') || 'light',
   // The confetti + synthesised brass fanfare is the best-authored moment in
@@ -462,6 +465,20 @@ export const store = reactive({
             categoryName: p.category_name || null,
             task_counts: p.task_counts || {},
             total_tasks_count: p.total_tasks_count || 0,
+            openTasksCount: p.open_tasks_count ?? Math.max(0, (p.total_tasks_count || 0) - ((p.task_counts || {})[p.completed_status || 'مكتمل'] || 0)),
+            recentTasks: Array.isArray(p.recent_tasks) ? p.recent_tasks : [],
+            filesCount: p.files_count ?? 0,
+            notesCount: p.notes_count ?? 0,
+            aiBrief: p.ai_brief ?? localMeta?.aiBrief ?? '',
+            modules: (Array.isArray(p.modules) && p.modules.length > 0)
+              ? p.modules
+              : (Array.isArray(localMeta?.modules) && localMeta.modules.length > 0
+                  ? localMeta.modules
+                  : ['ai_context', 'tasks', 'knowledge', 'resources']),
+            resources: Array.isArray(p.resources) ? p.resources : (Array.isArray(localMeta?.resources) ? localMeta.resources : []),
+            accentColor: p.accent_color || localMeta?.accentColor || null,
+            icon: p.icon || localMeta?.icon || null,
+            lastActivityAt: p.last_activity_at || p.updated_at || localMeta?.lastActivityAt || null,
             isDeleted: p.is_deleted
           }
         })
@@ -911,6 +928,305 @@ export const store = reactive({
       } catch (e) {
         console.error('Failed to save project local meta', e)
       }
+    },
+
+    openProjectWall(projectId, section = null) {
+      if (!projectId) return
+      const changed = this.activeProjectId !== projectId
+      this.activeProjectId = projectId
+      this.activeProjectSection = section
+      this.activeView = 'project'
+      if (changed) {
+        this.loadTasks(true)
+        this.loadFolders(true)
+        this.loadProjectFiles(true)
+        this.loadNotes(true)
+      } else {
+        this.loadTasks()
+        this.loadFolders()
+        this.loadProjectFiles()
+        this.loadNotes()
+      }
+    },
+
+    openQuickCapture(projectId = null) {
+      this.quickCapturePrefillProjectId = projectId
+      this.isQuickCaptureOpen = true
+    },
+
+    closeQuickCapture() {
+      this.isQuickCaptureOpen = false
+      this.quickCapturePrefillProjectId = null
+    },
+
+    async createProjectWithPreset({ name, description = '', categoryId = null, modules = null, accentColor = null, icon = null, aiBrief = '' }) {
+      if (!this.hasPermission('manage-projects')) {
+        this.toastError('غير مصرح لك بإنشاء مشاريع.')
+        return null
+      }
+      try {
+        const payload = {
+          name,
+          description,
+          ai_brief: aiBrief || null,
+          modules: Array.isArray(modules) && modules.length ? modules : ['ai_context', 'tasks', 'knowledge', 'resources'],
+          accent_color: accentColor || null,
+          icon: icon || null,
+          category_id: categoryId ? parseInt(categoryId) : null
+        }
+        const res = await fetch(`${this.apiBase}/projects`, {
+          method: 'POST',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload)
+        })
+        if (res.ok) {
+          const data = await res.json()
+          this.saveProjectLocalMeta(data.id, {
+            aiBrief: payload.ai_brief || '',
+            modules: payload.modules,
+            accentColor: payload.accent_color,
+            icon: payload.icon,
+            lastActivityAt: new Date().toISOString()
+          })
+          await this.loadProjects(true)
+          await this.loadProjectCategories(true)
+          this.toastSuccess(`تم إنشاء "${name}" بنجاح`)
+          return data
+        }
+        return null
+      } catch (e) {
+        console.error('خطأ في إنشاء المشروع', e)
+        this.toastError('تعذّر إنشاء المشروع. حاول مرة أخرى.')
+        return null
+      }
+    },
+
+    async updateProjectMeta(projectId, patch = {}) {
+      const proj = this.projects.find(p => p.id === projectId)
+      if (!proj) return false
+
+      const nowIso = new Date().toISOString()
+      const localPatch = { lastActivityAt: nowIso }
+      const apiBody = { name: proj.name }
+
+      if (patch.aiBrief !== undefined) {
+        proj.aiBrief = patch.aiBrief
+        localPatch.aiBrief = patch.aiBrief
+        apiBody.ai_brief = patch.aiBrief
+      }
+      if (patch.modules !== undefined) {
+        proj.modules = patch.modules
+        localPatch.modules = patch.modules
+        apiBody.modules = patch.modules
+      }
+      if (patch.resources !== undefined) {
+        proj.resources = patch.resources
+        localPatch.resources = patch.resources
+        apiBody.resources = patch.resources
+      }
+      if (patch.accentColor !== undefined) {
+        proj.accentColor = patch.accentColor
+        localPatch.accentColor = patch.accentColor
+        apiBody.accent_color = patch.accentColor
+      }
+      if (patch.icon !== undefined) {
+        proj.icon = patch.icon
+        localPatch.icon = patch.icon
+        apiBody.icon = patch.icon
+      }
+      if (patch.description !== undefined) {
+        proj.description = patch.description
+        apiBody.description = patch.description
+      }
+
+      proj.lastActivityAt = nowIso
+      this.saveProjectLocalMeta(projectId, localPatch)
+
+      try {
+        const res = await fetch(`${this.apiBase}/projects/${projectId}`, {
+          method: 'PUT',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(apiBody)
+        })
+        return res.ok
+      } catch (e) {
+        console.error('خطأ في تحديث بيانات المشروع', e)
+        return false
+      }
+    },
+
+    buildProjectAiMarkdown(projectId) {
+      const proj = this.projects.find(p => p.id === projectId)
+      if (!proj) return ''
+      const completedStatus = proj.completedStatus || 'مكتمل'
+      const projectTasks = this.tasks.filter(t => t.projectId === projectId || t.project_id === projectId)
+      const openTasks = projectTasks.filter(t => t.status !== completedStatus)
+      const projectNotes = this.notes.filter(n => (n.project_id || n.projectId) === projectId)
+      const projectFiles = this.projectFiles.filter(f => (f.project_id || f.projectId) === projectId)
+      const resources = proj.resources || []
+
+      const lines = [`# مشروع: ${proj.name}`]
+      if (proj.description) lines.push(`> ${proj.description}`)
+      lines.push('')
+
+      if (proj.aiBrief) {
+        lines.push('## سياق وتعليمات المشروع (AI Brief)')
+        lines.push(proj.aiBrief.trim())
+        lines.push('')
+      }
+
+      if (resources.length > 0) {
+        lines.push('## الروابط والموارد السريعة')
+        resources.forEach(r => {
+          const notePart = r.note ? ` — ${r.note}` : ''
+          lines.push(r.url ? `- **${r.title || 'رابط'}**: ${r.url}${notePart}` : `- **${r.title || 'مورد'}**${notePart}`)
+        })
+        lines.push('')
+      }
+
+      lines.push(`## المهام المفتوحة (${openTasks.length})`)
+      if (openTasks.length === 0) {
+        lines.push('- لا توجد مهام مفتوحة حالياً.')
+      } else {
+        openTasks.forEach(t => {
+          const meta = [t.status && `الحالة: ${t.status}`, t.priority && `الأولوية: ${t.priority}`, t.deadline && `الموعد: ${t.deadline}`].filter(Boolean).join(' | ')
+          lines.push(`- [ ] **${t.title}**${meta ? ` (${meta})` : ''}`)
+          if (t.description) {
+            lines.push(`  - ${String(t.description).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').slice(0, 240)}`)
+          }
+        })
+      }
+      lines.push('')
+
+      if (projectNotes.length > 0) {
+        lines.push(`## مستندات وملاحظات المعرفة (${projectNotes.length})`)
+        projectNotes.forEach(n => {
+          lines.push(`### ${n.title || 'ملاحظة'}`)
+          lines.push(String(n.content || '').replace(/<[^>]+>/g, '').trim())
+          lines.push('')
+        })
+      }
+
+      if (projectFiles.length > 0) {
+        lines.push(`## الملفات المرفوعة (${projectFiles.length})`)
+        projectFiles.forEach(f => lines.push(`- ${f.name || f.original_name || 'ملف'}`))
+        lines.push('')
+      }
+
+      return lines.join('\n')
+    },
+
+    async copyProjectAiContext(projectId) {
+      let markdown = ''
+      try {
+        const res = await fetch(`${this.apiBase}/projects/${projectId}/ai-context`, {
+          headers: this.getAuthHeaders()
+        })
+        if (res.ok) {
+          const data = await res.json()
+          markdown = data.markdown || ''
+        }
+      } catch (e) {
+        // Fallback to local markdown builder
+      }
+
+      if (!markdown) {
+        markdown = this.buildProjectAiMarkdown(projectId)
+      }
+
+      try {
+        if (navigator?.clipboard?.writeText) {
+          await navigator.clipboard.writeText(markdown)
+        }
+        this.toastSuccess('تم نسخ سياق المشروع بصيغة جاهزة للذكاء الاصطناعي (Claude / Gemini / GPT)')
+        return markdown
+      } catch (e) {
+        this.toastInfo('تعذّر النسخ التلقائي — يمكنك النسخ يدوياً')
+        return markdown
+      }
+    },
+
+    getTodayDateKey() {
+      const now = new Date()
+      const y = now.getFullYear()
+      const m = String(now.getMonth() + 1).padStart(2, '0')
+      const d = String(now.getDate()).padStart(2, '0')
+      return `${y}-${m}-${d}`
+    },
+
+    async quickCaptureItem({ title, projectId = null, dueDate = null, priority = 'متوسط', description = '', alsoAddToToday = false }) {
+      const cleanTitle = (title || '').trim()
+      if (!cleanTitle) return false
+
+      if (projectId) {
+        const proj = this.projects.find(p => p.id === projectId)
+        const defaultStatus = proj?.statuses?.[0] || 'بانتظار البدء'
+        try {
+          const res = await fetch(`${this.apiBase}/projects/${projectId}/tasks`, {
+            method: 'POST',
+            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({
+              title: cleanTitle,
+              description: description || null,
+              status: defaultStatus,
+              priority: priority || 'متوسط',
+              deadline: dueDate || null
+            })
+          })
+          if (res.ok) {
+            const created = await res.json()
+            if (proj) {
+              proj.lastActivityAt = new Date().toISOString()
+              proj.openTasksCount = (proj.openTasksCount || 0) + 1
+              proj.total_tasks_count = (proj.total_tasks_count || 0) + 1
+              proj.recentTasks = [
+                { id: created.id, title: cleanTitle, status: defaultStatus, priority, deadline: dueDate },
+                ...(proj.recentTasks || []).slice(0, 2)
+              ]
+            }
+            if (this.activeProjectId === projectId) {
+              await this.loadTasks(true)
+            }
+            if (alsoAddToToday) {
+              await this.addDailyTask({
+                title: `${cleanTitle} (#${proj?.name || 'مشروع'})`,
+                dueDate: dueDate || this.getTodayDateKey(),
+                priority: priority === 'عاجل' ? 'high' : priority === 'منخفض' ? 'low' : 'medium',
+                category: 'عمل'
+              })
+            }
+            this.toastSuccess(`تمت إضافة المهمة إلى "${proj?.name || 'المشروع'}"`)
+            return true
+          }
+        } catch (e) {
+          console.error('خطأ في الالتقاط السريع للمشروع', e)
+          this.toastError('تعذّر حفظ المهمة في المشروع.')
+          return false
+        }
+      } else {
+        await this.addDailyTask({
+          title: cleanTitle,
+          notes: description || '',
+          dueDate: dueDate || this.getTodayDateKey(),
+          priority: priority === 'عاجل' ? 'high' : priority === 'منخفض' ? 'low' : 'medium',
+          category: 'عام'
+        })
+        this.toastSuccess('تمت إضافة المهمة إلى يومياتي')
+        return true
+      }
+      return false
+    },
+
+    async linkDailyTaskToProject(dailyTask, projectId) {
+      if (!dailyTask || !projectId) return false
+      return await this.quickCaptureItem({
+        title: dailyTask.title,
+        description: dailyTask.notes || '',
+        projectId,
+        dueDate: dailyTask.dueDate || dailyTask.due_date || null,
+        priority: dailyTask.priority === 'high' ? 'عاجل' : dailyTask.priority === 'low' ? 'منخفض' : 'متوسط',
+        alsoAddToToday: false
+      })
     },
 
     getProjectCompletedStatus(projectOrId) {
