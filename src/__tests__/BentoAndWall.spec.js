@@ -85,6 +85,7 @@ describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
   })
 
   afterEach(() => {
+    store.allProjectTasks = []
     vi.restoreAllMocks()
   })
 

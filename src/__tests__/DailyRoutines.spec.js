@@ -48,6 +48,8 @@ describe('DailyRoutines.vue Component Tests', () => {
     ]
 
     store.dailyNotesList = {}
+    store.allProjectTasks = []
+    store.projects = []
   })
 
   it('renders routines header and habits list', () => {
