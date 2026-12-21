@@ -4,12 +4,33 @@ namespace App\Http\Controllers;
 
 use App\Models\DailyTask;
 use App\Events\DataChanged;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class DailyTaskController extends Controller
 {
+    private function ensureColumnsExist(): void
+    {
+        try {
+            if (!Schema::hasColumn('daily_tasks', 'subtasks')) {
+                Schema::table('daily_tasks', function (Blueprint $table) {
+                    $table->json('subtasks')->nullable()->after('notes');
+                });
+            }
+            if (!Schema::hasColumn('daily_tasks', 'project_id')) {
+                Schema::table('daily_tasks', function (Blueprint $table) {
+                    $table->unsignedBigInteger('project_id')->nullable()->after('user_id')->index();
+                });
+            }
+        } catch (\Throwable $e) {
+            // Non-fatal
+        }
+    }
+
     public function index(Request $request)
     {
+        $this->ensureColumnsExist();
         $user = $this->currentUser($request);
 
         $query = DailyTask::where('user_id', $user->id);
@@ -32,10 +53,13 @@ class DailyTaskController extends Controller
 
     public function store(Request $request)
     {
+        $this->ensureColumnsExist();
         $user = $this->currentUser($request);
         $validated = $request->validate([
             'title' => 'required|string|max:255',
             'notes' => 'nullable|string|max:5000',
+            'subtasks' => 'nullable|array',
+            'project_id' => 'nullable|integer',
             'category' => 'nullable|string',
             'priority' => 'nullable|string',
             'due_date' => 'nullable|date',
@@ -52,9 +76,11 @@ class DailyTaskController extends Controller
 
         $task = DailyTask::create([
             'user_id' => $user->id,
+            'project_id' => $validated['project_id'] ?? null,
             'due_date' => $validated['due_date'] ?? now()->toDateString(),
             'title' => $validated['title'],
             'notes' => $validated['notes'] ?? null,
+            'subtasks' => $validated['subtasks'] ?? [],
             'category' => $validated['category'] ?? 'عام',
             'priority' => $validated['priority'] ?? 'متوسطة',
             'due_time' => $validated['due_time'] ?? null,
@@ -78,11 +104,14 @@ class DailyTaskController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->ensureColumnsExist();
         $task = $this->currentUser($request)->dailyTasks()->findOrFail($id);
 
         $validated = $request->validate([
             'title' => 'nullable|string|max:255',
             'notes' => 'nullable|string|max:5000',
+            'subtasks' => 'nullable|array',
+            'project_id' => 'nullable|integer',
             'category' => 'nullable|string',
             'priority' => 'nullable|string',
             'due_date' => 'nullable|date',

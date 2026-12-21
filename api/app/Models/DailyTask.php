@@ -11,9 +11,11 @@ class DailyTask extends Model
 
     protected $fillable = [
         'user_id',
+        'project_id',
         'due_date',
         'title',
         'notes',
+        'subtasks',
         'category',
         'priority',
         'due_time',
@@ -27,6 +29,7 @@ class DailyTask extends Model
     protected $casts = [
         'completed' => 'boolean',
         'sort_order' => 'integer',
+        'subtasks' => 'array',
         'due_date' => 'date:Y-m-d',
         'reminder_at' => 'datetime',
         'reminder_sent_at' => 'datetime'

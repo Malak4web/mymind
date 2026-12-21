@@ -15,7 +15,14 @@ class Task extends Model
         'status',
         'start_date',
         'deadline',
-        'priority'
+        'priority',
+        'subtasks',
+        'show_in_daily'
+    ];
+
+    protected $casts = [
+        'subtasks' => 'array',
+        'show_in_daily' => 'boolean',
     ];
 
     public function project(): BelongsTo

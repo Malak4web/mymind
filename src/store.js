@@ -26,6 +26,7 @@ export const store = reactive({
   projectCategories: [],
   dailyNotes: [],
   tasks: [],
+  allProjectTasks: [],
   folders: [],
   projectFiles: [],
   notes: [],
@@ -222,6 +223,7 @@ export const store = reactive({
         this.loadDailyTaskCategories()
         await this.loadProjectCategories()
         await this.loadProjects()
+        await this.loadAllProjectTasks()
         // Project-scoped data (tasks, folders, files, notes) is loaded
         // automatically by the watch(activeProjectId) at the bottom of the file
         await this.loadNotifications()
@@ -544,17 +546,68 @@ export const store = reactive({
               priority: t.priority || null,
               startDate: t.start_date,
               deadline: t.deadline,
+              subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+              showInDaily: t.show_in_daily !== false,
               attachments: t.attachments || [],
               comments: t.comments || [],
               customFieldValues: values
             }
           })
           this.updateProjectTaskCounts()
+          this.syncActiveTasksIntoAll()
         }
       }
     } catch (e) {
       console.error("فشل تحميل المهام", e)
       this.toastError('تعذّر تحميل المهام. تحقق من الاتصال.')
+    }
+  },
+
+  syncActiveTasksIntoAll() {
+    if (!this.activeProjectId) return
+    const proj = this.projects.find(p => p.id === this.activeProjectId)
+    const others = (this.allProjectTasks || []).filter(t => t.projectId !== this.activeProjectId)
+    const mapped = (this.tasks || []).map(t => ({
+      ...t,
+      projectId: t.projectId || this.activeProjectId,
+      projectName: proj?.name || '',
+      projectIcon: proj?.icon || '📁',
+      projectCompletedStatus: proj?.completedStatus || 'مكتمل',
+      subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+      showInDaily: t.showInDaily !== false
+    }))
+    this.allProjectTasks = [...mapped, ...others]
+  },
+
+  async loadAllProjectTasks(force = false) {
+    if (!force && shouldSkipLoad('allProjectTasks', 3000)) return
+    try {
+      const res = await fetch(`${this.apiBase}/tasks/all`, {
+        headers: this.getAuthHeaders()
+      })
+      if (res.ok) {
+        const raw = await res.json()
+        if (Array.isArray(raw)) {
+          this.allProjectTasks = raw.map(t => ({
+            id: t.id,
+            projectId: t.project_id,
+            projectName: t.project_name || '',
+            projectIcon: t.project_icon || '📁',
+            projectCompletedStatus: t.project_completed_status || 'مكتمل',
+            title: t.title,
+            description: t.description,
+            status: t.status,
+            priority: t.priority || 'متوسط',
+            startDate: t.start_date,
+            deadline: t.deadline,
+            subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+            showInDaily: t.show_in_daily !== false,
+            updatedAt: t.updated_at || null
+          }))
+        }
+      }
+    } catch (e) {
+      // Silent fallback to local tasks if endpoint unavailable
     }
   },
 
@@ -1184,6 +1237,21 @@ export const store = reactive({
                 ...(proj.recentTasks || []).slice(0, 2)
               ]
             }
+            const normalizedCreated = {
+              id: created.id,
+              projectId,
+              projectName: proj?.name || '',
+              projectIcon: proj?.icon || '📁',
+              projectCompletedStatus: proj?.completedStatus || 'مكتمل',
+              title: cleanTitle,
+              description: description || null,
+              status: defaultStatus,
+              priority: priority || 'متوسط',
+              deadline: dueDate || null,
+              subtasks: [],
+              showInDaily: true
+            }
+            this.allProjectTasks = [normalizedCreated, ...(this.allProjectTasks || []).filter(t => t.id !== created.id)]
             if (this.activeProjectId === projectId) {
               await this.loadTasks(true)
             }
@@ -1226,6 +1294,195 @@ export const store = reactive({
         dueDate: dailyTask.dueDate || dailyTask.due_date || null,
         priority: dailyTask.priority === 'high' ? 'عاجل' : dailyTask.priority === 'low' ? 'منخفض' : 'متوسط',
         alsoAddToToday: false
+      })
+    },
+
+    // --- Unified Bidirectional Project Task Actions & Subtasks ---
+    async toggleProjectTaskDoneFromDaily(task) {
+      if (!task || !task.id) return false
+      const proj = this.projects.find(p => p.id === (task.projectId || task.project_id))
+      const doneStatus = task.projectCompletedStatus || proj?.completedStatus || 'مكتمل'
+      const firstStatus = proj?.statuses?.[0] || 'بانتظار البدء'
+      const isDone = task.status === doneStatus
+      const nextStatus = isDone ? firstStatus : doneStatus
+
+      // Optimistic update across both arrays
+      const patchList = (list) => (list || []).map(t => t.id === task.id ? { ...t, status: nextStatus } : t)
+      this.allProjectTasks = patchList(this.allProjectTasks)
+      this.tasks = patchList(this.tasks)
+      if (proj) {
+        proj.openTasksCount = Math.max(0, (proj.openTasksCount || 0) + (isDone ? 1 : -1))
+      }
+
+      try {
+        const res = await fetch(`${this.apiBase}/tasks/${task.id}`, {
+          method: 'PUT',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ status: nextStatus })
+        })
+        return res.ok
+      } catch (e) {
+        return false
+      }
+    },
+
+    async rescheduleProjectTask(taskId, newDeadline) {
+      const patchList = (list) => (list || []).map(t => t.id === taskId ? { ...t, deadline: newDeadline } : t)
+      this.allProjectTasks = patchList(this.allProjectTasks)
+      this.tasks = patchList(this.tasks)
+      try {
+        const res = await fetch(`${this.apiBase}/tasks/${taskId}`, {
+          method: 'PUT',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ deadline: newDeadline })
+        })
+        if (res.ok) this.toastSuccess('تم تحديث موعد المهمة')
+        return res.ok
+      } catch (e) {
+        return false
+      }
+    },
+
+    async updateProjectTaskSubtasks(taskId, subtasks) {
+      const clean = Array.isArray(subtasks) ? subtasks : []
+      const patchList = (list) => (list || []).map(t => t.id === taskId ? { ...t, subtasks: clean } : t)
+      this.tasks = patchList(this.tasks)
+      this.allProjectTasks = patchList(this.allProjectTasks)
+      try {
+        const res = await fetch(`${this.apiBase}/tasks/${taskId}`, {
+          method: 'PUT',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ subtasks: clean })
+        })
+        return res.ok
+      } catch (e) {
+        return false
+      }
+    },
+
+    async addProjectTaskSubtask(taskId, title) {
+      const cleanTitle = (title || '').trim()
+      if (!cleanTitle) return false
+      const target = (this.tasks || []).find(t => t.id === taskId) || (this.allProjectTasks || []).find(t => t.id === taskId)
+      const current = Array.isArray(target?.subtasks) ? target.subtasks : []
+      const next = [...current, { id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, title: cleanTitle, completed: false }]
+      return await this.updateProjectTaskSubtasks(taskId, next)
+    },
+
+    async toggleProjectTaskSubtask(taskId, subtaskId) {
+      const target = (this.tasks || []).find(t => t.id === taskId) || (this.allProjectTasks || []).find(t => t.id === taskId)
+      const current = Array.isArray(target?.subtasks) ? target.subtasks : []
+      const next = current.map(s => s.id === subtaskId ? { ...s, completed: !s.completed } : s)
+      return await this.updateProjectTaskSubtasks(taskId, next)
+    },
+
+    async deleteProjectTaskSubtask(taskId, subtaskId) {
+      const target = (this.tasks || []).find(t => t.id === taskId) || (this.allProjectTasks || []).find(t => t.id === taskId)
+      const current = Array.isArray(target?.subtasks) ? target.subtasks : []
+      const next = current.filter(s => s.id !== subtaskId)
+      return await this.updateProjectTaskSubtasks(taskId, next)
+    },
+
+    async addDailyTaskSubtask(dailyTaskId, title) {
+      const cleanTitle = (title || '').trim()
+      if (!cleanTitle) return false
+      const task = (this.dailyTasks || []).find(t => String(t.id) === String(dailyTaskId))
+      if (!task) return false
+      const current = Array.isArray(task.subtasks) ? task.subtasks : []
+      const next = [...current, { id: `dst_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, title: cleanTitle, completed: false }]
+      await this.updateDailyTask(dailyTaskId, { subtasks: next })
+      return true
+    },
+
+    async toggleDailyTaskSubtask(dailyTaskId, subtaskId) {
+      const task = (this.dailyTasks || []).find(t => String(t.id) === String(dailyTaskId))
+      if (!task) return false
+      const current = Array.isArray(task.subtasks) ? task.subtasks : []
+      const next = current.map(s => s.id === subtaskId ? { ...s, completed: !s.completed } : s)
+      await this.updateDailyTask(dailyTaskId, { subtasks: next })
+      return true
+    },
+
+    async deleteDailyTaskSubtask(dailyTaskId, subtaskId) {
+      const task = (this.dailyTasks || []).find(t => String(t.id) === String(dailyTaskId))
+      if (!task) return false
+      const current = Array.isArray(task.subtasks) ? task.subtasks : []
+      const next = current.filter(s => s.id !== subtaskId)
+      await this.updateDailyTask(dailyTaskId, { subtasks: next })
+      return true
+    },
+
+    async copyDailyAiSummary(dateKey = null) {
+      const day = dateKey || this.getTodayDateKey()
+      const dailyForDay = (this.dailyTasks || []).filter(t => !t.dueDate || t.dueDate === day)
+      const projectOpen = (this.allProjectTasks || []).filter(t => t.status !== (t.projectCompletedStatus || 'مكتمل'))
+      const habits = this.habits || []
+      const doneHabits = habits.filter(h => {
+        const logs = h.logs || h.completedDates || {}
+        return Array.isArray(logs) ? logs.includes(day) : Boolean(logs[day])
+      })
+
+      const lines = [
+        `# ملخص يومي (${day})`,
+        '',
+        `## مهام يومياتي (${dailyForDay.filter(t => t.completed).length}/${dailyForDay.length})`,
+        ...(dailyForDay.length === 0 ? ['- لا توجد مهام عامة اليوم.'] : dailyForDay.map(t => {
+          const base = `- [${t.completed ? 'x' : ' '}] ${t.title}`
+          const subs = Array.isArray(t.subtasks) && t.subtasks.length
+            ? '\n' + t.subtasks.map(s => `  - [${s.completed ? 'x' : ' '}] ${s.title}`).join('\n')
+            : ''
+          return base + subs
+        })),
+        '',
+        `## مهام المشاريع المفتوحة (${projectOpen.length})`,
+        ...(projectOpen.length === 0 ? ['- لا توجد مهام مشاريع مفتوحة.'] : projectOpen.slice(0, 20).map(t => {
+          const base = `- [ ] **${t.title}** (${t.projectName || 'مشروع'}${t.deadline ? ` | الموعد: ${t.deadline}` : ''})`
+          const subs = Array.isArray(t.subtasks) && t.subtasks.length
+            ? '\n' + t.subtasks.map(s => `  - [${s.completed ? 'x' : ' '}] ${s.title}`).join('\n')
+            : ''
+          return base + subs
+        })),
+        '',
+        `## العادات (${doneHabits.length}/${habits.length})`,
+        ...(habits.map(h => `- [${doneHabits.includes(h) ? 'x' : ' '}] ${h.name || h.title}`))
+      ]
+
+      const md = lines.join('\n')
+      try {
+        if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(md)
+        this.toastSuccess('تم نسخ ملخص يومك بصيغة جاهزة للـ AI ✨')
+      } catch (e) {
+        this.toastInfo('تعذّر النسخ التلقائي')
+      }
+      return md
+    },
+
+    async promoteIdeaToProject(idea) {
+      if (!idea) return null
+      const title = (idea.title || 'مشروع جديد').trim()
+      const brief = [idea.content || idea.description || '', idea.category ? `التصنيف: ${idea.category}` : ''].filter(Boolean).join('\n\n')
+      const created = await this.createProjectWithPreset({
+        name: title,
+        description: (idea.content || '').slice(0, 140),
+        aiBrief: brief,
+        modules: ['ai_context', 'tasks', 'knowledge', 'resources'],
+        icon: '💡',
+        accentColor: 'amber'
+      })
+      if (created?.id) {
+        this.openProjectWall(created.id)
+      }
+      return created
+    },
+
+    async sendIdeaToProjectAsTask(idea, projectId) {
+      if (!idea || !projectId) return false
+      return await this.quickCaptureItem({
+        title: idea.title || 'فكرة جديدة',
+        description: idea.content || '',
+        projectId,
+        dueDate: this.getTodayDateKey(),
+        priority: 'متوسط'
       })
     },
 
@@ -2722,8 +2979,10 @@ export const store = reactive({
 
       const serverTasks = rawTasks.map(t => ({
         id: t.id,
+        projectId: t.project_id || null,
         title: t.title,
         notes: t.notes || '',
+        subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
         category: t.category || 'عام',
         priority: t.priority || 'متوسطة',
         dueDate: t.due_date ? String(t.due_date).slice(0, 10) : null,
@@ -2871,6 +3130,8 @@ export const store = reactive({
         const payload = {}
         if (data.title !== undefined) payload.title = data.title
         if (data.notes !== undefined) payload.notes = data.notes
+        if (data.subtasks !== undefined) payload.subtasks = data.subtasks
+        if (data.projectId !== undefined || data.project_id !== undefined) payload.project_id = data.projectId !== undefined ? data.projectId : data.project_id
         if (data.category !== undefined) payload.category = data.category
         if (data.priority !== undefined) payload.priority = data.priority
         if (data.dueDate !== undefined || data.due_date !== undefined) payload.due_date = data.dueDate !== undefined ? data.dueDate : data.due_date

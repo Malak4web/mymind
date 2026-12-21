@@ -3,6 +3,7 @@ import { ref, computed, watch, defineAsyncComponent } from 'vue'
 import { store } from '../store'
 import TaskList from './TaskList.vue'
 import TaskBoard from './TaskBoard.vue'
+import SubtasksList from './SubtasksList.vue'
 
 const ProjectDocuments = defineAsyncComponent(() => import('./ProjectDocuments.vue'))
 const SocialMediaBoard = defineAsyncComponent(() => import('./SocialMediaBoard.vue'))
@@ -257,6 +258,24 @@ const formatSafeUrl = (url) => {
   if (/^https?:\/\//i.test(url)) return url
   return `https://${url}`
 }
+
+// Project-scoped social account linking (stored cleanly in localMeta + resources)
+const linkedSocialAccountIds = computed(() => {
+  if (!project.value) return []
+  const meta = store.getProjectLocalMeta ? store.getProjectLocalMeta(project.value.id) : {}
+  return Array.isArray(meta.socialAccountIds) ? meta.socialAccountIds : []
+})
+
+const toggleLinkedSocialAccount = (accId) => {
+  if (!project.value) return
+  const current = [...linkedSocialAccountIds.value]
+  const idx = current.indexOf(accId)
+  if (idx > -1) current.splice(idx, 1)
+  else current.push(accId)
+  store.saveProjectLocalMeta(project.value.id, { socialAccountIds: current })
+  // Force reactivity refresh on project meta
+  project.value._socialTick = Date.now()
+}
 </script>
 
 <template>
@@ -367,16 +386,24 @@ const formatSafeUrl = (url) => {
               </button>
             </div>
 
-            <div v-if="openTasks.length > 0" class="space-y-1.5">
+            <div v-if="openTasks.length > 0" class="space-y-2">
               <div
                 v-for="task in openTasks.slice(0, 3)"
                 :key="task.id"
-                @click.stop="toggleTaskDone(task)"
-                class="flex items-center gap-2.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/40 transition"
+                @click.stop
+                class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 transition"
               >
-                <span class="w-5 h-5 rounded-md border-2 border-slate-300 dark:border-slate-600 flex items-center justify-center shrink-0"></span>
-                <span class="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 truncate flex-1">{{ task.title }}</span>
-                <span class="text-[10px] font-bold text-slate-400 shrink-0">{{ task.status }}</span>
+                <div @click="toggleTaskDone(task)" class="flex items-center gap-2.5 cursor-pointer">
+                  <span class="w-5 h-5 rounded-md border-2 border-slate-300 dark:border-slate-600 flex items-center justify-center shrink-0"></span>
+                  <span class="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 truncate flex-1">{{ task.title }}</span>
+                  <span class="text-[10px] font-bold text-slate-400 shrink-0">{{ task.status }}</span>
+                </div>
+                <SubtasksList
+                  :subtasks="task.subtasks || []"
+                  @add="(t) => store.addProjectTaskSubtask(task.id, t)"
+                  @toggle="(sid) => store.toggleProjectTaskSubtask(task.id, sid)"
+                  @delete="(sid) => store.deleteProjectTaskSubtask(task.id, sid)"
+                />
               </div>
             </div>
             <div v-else class="text-xs text-slate-400 py-3 text-center bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl">
@@ -718,8 +745,33 @@ const formatSafeUrl = (url) => {
       </div>
     </section>
 
-    <!-- Section: Social Media -->
-    <section v-else-if="activeSection === 'social'">
+    <!-- Section: Social Media (with Project Account Linker) -->
+    <section v-else-if="activeSection === 'social'" class="space-y-3">
+      <div
+        v-if="(store.socialAccounts || []).length > 0"
+        class="bg-white dark:bg-slate-900 border border-rose-200/70 dark:border-rose-800/50 rounded-2xl p-3.5 space-y-2"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-extrabold text-slate-800 dark:text-slate-100">حسابات السوشيال المرتبطة بمشروع "{{ project.name }}"</span>
+          <span class="text-[11px] font-bold text-rose-600 dark:text-rose-400">{{ linkedSocialAccountIds.length }} مرتبط</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="acc in store.socialAccounts"
+            :key="acc.id"
+            type="button"
+            @click="toggleLinkedSocialAccount(acc.id)"
+            :class="[
+              'min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border transition cursor-pointer',
+              linkedSocialAccountIds.includes(acc.id)
+                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+            ]"
+          >
+            {{ acc.account_name || acc.name || acc.platform }}
+          </button>
+        </div>
+      </div>
       <SocialMediaBoard />
     </section>
 

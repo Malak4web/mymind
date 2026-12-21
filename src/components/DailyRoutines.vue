@@ -4,6 +4,7 @@ import { store } from '../store'
 import MobileBottomSheet from './MobileBottomSheet.vue'
 import IdeasBoard from './IdeasBoard.vue'
 import ChallengesBoard from './ChallengesBoard.vue'
+import SubtasksList from './SubtasksList.vue'
 
 // Date helpers
 const formatDateKey = (dateObj) => {
@@ -449,6 +450,29 @@ onUnmounted(() => {
 
 // Daily Quick Tasks State & Helpers
 const newDailyTaskTitle = ref('')
+const newDailyTaskProjectId = ref(null)
+
+const liveProjectsForDaily = computed(() =>
+  (store.projects || []).filter(p => !p.isDeleted)
+)
+
+const todayProjectTasks = computed(() => {
+  const list = store.allProjectTasks || []
+  const day = selectedDateKey.value
+  return list.filter(t => {
+    if (t.showInDaily === false) return false
+    const doneStatus = t.projectCompletedStatus || 'مكتمل'
+    const isDone = t.status === doneStatus
+    const due = t.deadline ? String(t.deadline).slice(0, 10) : null
+    if (due === day) return true
+    if (isToday.value && !isDone && (!due || due <= day)) return true
+    return false
+  })
+})
+
+const isProjectTaskCompleted = (pt) => {
+  return pt.status === (pt.projectCompletedStatus || 'مكتمل')
+}
 const newDailyTaskCategory = ref('عام')
 const newDailyTaskPriority = ref('متوسطة')
 const newDailyTaskTime = ref('')
@@ -775,34 +799,43 @@ const handleCreateDailyTask = () => {
     reminderAt = new Date(`${todayStr}T${newDailyTaskReminderTime.value}:00`).toISOString()
   }
 
-  store.addDailyTask({
-    title,
-    category: newDailyTaskCategory.value || 'عام',
-    priority: newDailyTaskPriority.value || 'متوسطة',
-    dueDate: selectedDateKey.value,
-    dueTime: newDailyTaskTime.value || '',
-    reminderAt,
-    reminderRepeat: newDailyTaskReminderRepeat.value || 'none'
-  })
-
-  // Auto-link to a matching project when the user writes #ProjectName in DailyRoutines
-  const tagMatch = title.match(/#([^\s#]+)/)
-  if (tagMatch && Array.isArray(store.projects) && store.projects.length > 0) {
-    const query = tagMatch[1].toLowerCase()
-    const matchedProj = store.projects.find(p => !p.isDeleted && p.name && p.name.toLowerCase().includes(query))
-    if (matchedProj && typeof store.quickCaptureItem === 'function') {
-      const cleanTaskTitle = title.replace(tagMatch[0], '').trim() || title
-      store.quickCaptureItem({
-        title: cleanTaskTitle,
-        projectId: matchedProj.id,
-        dueDate: selectedDateKey.value || null,
-        priority: newDailyTaskPriority.value === 'عالية' ? 'عاجل' : newDailyTaskPriority.value === 'منخفضة' ? 'منخفض' : 'متوسط',
-        alsoAddToToday: false
-      })
+  // Resolve linked project either from explicit selector or #ProjectName hashtag
+  let targetProjectId = newDailyTaskProjectId.value ? Number(newDailyTaskProjectId.value) : null
+  let cleanTitle = title
+  if (!targetProjectId) {
+    const tagMatch = title.match(/#([^\s#]+)/)
+    if (tagMatch && Array.isArray(store.projects) && store.projects.length > 0) {
+      const query = tagMatch[1].toLowerCase()
+      const matchedProj = store.projects.find(p => !p.isDeleted && p.name && p.name.toLowerCase().includes(query))
+      if (matchedProj) {
+        targetProjectId = matchedProj.id
+        cleanTitle = title.replace(tagMatch[0], '').trim() || title
+      }
     }
   }
 
+  if (targetProjectId && typeof store.quickCaptureItem === 'function') {
+    store.quickCaptureItem({
+      title: cleanTitle,
+      projectId: targetProjectId,
+      dueDate: selectedDateKey.value || null,
+      priority: newDailyTaskPriority.value === 'عالية' ? 'عاجل' : newDailyTaskPriority.value === 'منخفضة' ? 'منخفض' : 'متوسط',
+      alsoAddToToday: false
+    })
+  } else {
+    store.addDailyTask({
+      title,
+      category: newDailyTaskCategory.value || 'عام',
+      priority: newDailyTaskPriority.value || 'متوسطة',
+      dueDate: selectedDateKey.value,
+      dueTime: newDailyTaskTime.value || '',
+      reminderAt,
+      reminderRepeat: newDailyTaskReminderRepeat.value || 'none'
+    })
+  }
+
   newDailyTaskTitle.value = ''
+  newDailyTaskProjectId.value = null
   newDailyTaskTime.value = ''
   newDailyTaskReminderTime.value = ''
   newDailyTaskReminderRepeat.value = 'none'
@@ -1552,8 +1585,22 @@ const handleDeleteDailyNote = (noteId) => {
               />
             </div>
 
-            <!-- Options Row: Category, Priority, Due Time, Reminder Toggle, Submit -->
+            <!-- Options Row: Project Link, Category, Priority, Due Time, Reminder Toggle, Submit -->
             <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2">
+              <!-- Optional Project Link Selector (Bidirectional Sync) -->
+              <select
+                v-if="liveProjectsForDaily.length > 0"
+                v-model="newDailyTaskProjectId"
+                class="px-2.5 py-2 sm:px-3 sm:py-3 rounded-lg sm:rounded-xl bg-violet-50/70 dark:bg-violet-950/40 border border-violet-200/80 dark:border-violet-800/50 text-violet-800 dark:text-violet-200 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-violet-500 cursor-pointer min-h-[44px] sm:min-h-[48px] max-w-[165px]"
+                title="ربط المهمة بمشروع لتظهر في المشروع واليوميات معاً"
+                aria-label="ربط المهمة بمشروع"
+              >
+                <option :value="null">🗓️ عام (يومياتي)</option>
+                <option v-for="proj in liveProjectsForDaily" :key="proj.id" :value="proj.id">
+                  {{ proj.icon || '📁' }} {{ proj.name }}
+                </option>
+              </select>
+
               <!-- Category Selector -->
               <select
                 v-model="newDailyTaskCategory"
@@ -1897,6 +1944,88 @@ const handleDeleteDailyNote = (noteId) => {
         </button>
       </div>
 
+      <!-- Today Hub: Synced Project Tasks (Bidirectional Project <-> DailyRoutines) -->
+      <div
+        v-if="todayProjectTasks.length > 0"
+        class="bg-gradient-to-br from-violet-50/80 via-white to-indigo-50/50 dark:from-violet-950/30 dark:via-slate-900 dark:to-indigo-950/20 border border-violet-200/70 dark:border-violet-800/50 rounded-3xl p-3.5 sm:p-4 space-y-2.5 shadow-sm"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-7 h-7 rounded-xl bg-violet-600 text-white text-xs font-black flex items-center justify-center">📁</span>
+            <div>
+              <h3 class="text-xs sm:text-sm font-black text-slate-900 dark:text-white">مهام المشاريع اليوم ({{ todayProjectTasks.length }})</h3>
+              <p class="text-[10px] text-slate-500 dark:text-slate-400">متزامنة لحظياً مع مشاريعك في الاتجاهين</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            @click="store.copyDailyAiSummary(selectedDateKey)"
+            class="min-h-[34px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-violet-200 dark:border-violet-800/60 text-[11px] font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-600 hover:text-white transition cursor-pointer"
+            title="نسخ ملخص اليوم للذكاء الاصطناعي"
+          >
+            ملخص للـ AI ✨
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div
+            v-for="pt in todayProjectTasks"
+            :key="`pt-${pt.id}`"
+            :class="[
+              'p-3 rounded-2xl border transition bg-white dark:bg-slate-900/90',
+              isProjectTaskCompleted(pt)
+                ? 'border-emerald-200/70 dark:border-emerald-900/50 opacity-75'
+                : 'border-slate-200/80 dark:border-slate-800'
+            ]"
+          >
+            <div class="flex items-start gap-2.5">
+              <button
+                type="button"
+                @click="store.toggleProjectTaskDoneFromDaily(pt)"
+                :class="[
+                  'w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition cursor-pointer mt-0.5',
+                  isProjectTaskCompleted(pt)
+                    ? 'bg-emerald-500 border-emerald-500 text-white'
+                    : 'border-slate-300 dark:border-slate-600 hover:border-violet-500 text-transparent'
+                ]"
+                aria-label="إنجاز مهمة المشروع"
+              >
+                <span class="text-xs font-black">✓</span>
+              </button>
+
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <span
+                    :class="[
+                      'text-sm font-extrabold break-words',
+                      isProjectTaskCompleted(pt) ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white'
+                    ]"
+                  >
+                    {{ pt.title }}
+                  </span>
+                  <button
+                    type="button"
+                    @click="store.openProjectWall(pt.projectId, 'tasks')"
+                    class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-100/80 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 text-[10px] font-extrabold hover:bg-violet-600 hover:text-white transition cursor-pointer shrink-0"
+                  >
+                    <span>{{ pt.projectIcon || '📁' }}</span>
+                    <span>{{ pt.projectName || 'مشروع' }}</span>
+                  </button>
+                </div>
+
+                <!-- Subtasks inside synced project task -->
+                <SubtasksList
+                  :subtasks="pt.subtasks || []"
+                  @add="(t) => store.addProjectTaskSubtask(pt.id, t)"
+                  @toggle="(sid) => store.toggleProjectTaskSubtask(pt.id, sid)"
+                  @delete="(sid) => store.deleteProjectTaskSubtask(pt.id, sid)"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Daily Tasks List -->
       <div v-if="filteredDailyTasks.length > 0" class="space-y-2.5 sm:space-y-3">
         <div
@@ -2012,6 +2141,13 @@ const handleDeleteDailyNote = (noteId) => {
                 <span class="shrink-0">📝</span>
                 <span class="line-clamp-3">{{ task.notes }}</span>
               </div>
+              <!-- Subtasks under Daily Task -->
+              <SubtasksList
+                :subtasks="task.subtasks || []"
+                @add="(t) => store.addDailyTaskSubtask(task.id, t)"
+                @toggle="(sid) => store.toggleDailyTaskSubtask(task.id, sid)"
+                @delete="(sid) => store.deleteDailyTaskSubtask(task.id, sid)"
+              />
             </div>
           </div>
 

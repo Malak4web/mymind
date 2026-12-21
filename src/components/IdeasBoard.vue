@@ -215,6 +215,38 @@ const handleTogglePin = async (id) => {
   await store.togglePinIdea(id)
 }
 
+// Promote Idea -> New Project or Task inside Existing Project
+const sendToProjectIdeaId = ref(null)
+const liveProjectsForIdeas = computed(() =>
+  (store.projects || []).filter(p => !p.isDeleted)
+)
+
+const handlePromoteToProject = async (idea) => {
+  await store.promoteIdeaToProject(idea)
+}
+
+const handleSendIdeaToProject = async (idea, projectId) => {
+  if (!projectId) return
+  await store.sendIdeaToProjectAsTask(idea, Number(projectId))
+  sendToProjectIdeaId.value = null
+}
+
+const copyIdeaForAi = async (idea) => {
+  const md = [
+    `# فكرة للمناقشة والتطوير: ${idea.title || 'فكرة'}`,
+    idea.category ? `**التصنيف:** ${idea.category}` : '',
+    '',
+    idea.content || '',
+    '',
+    '---',
+    'ساعدني في تحليل هذه الفكرة، اقتراح خطة تنفيذ عملية، وتقسيمها إلى مهام واضحة.'
+  ].filter(Boolean).join('\n')
+  try {
+    if (navigator?.clipboard?.writeText) await navigator.clipboard.writeText(md)
+    store.toastSuccess('تم نسخ الفكرة بصيغة جاهزة للـ AI ✨')
+  } catch (e) {}
+}
+
 // Quick Change Color
 const handleQuickColorChange = async (idea, colorId) => {
   if (idea.color === colorId) return
@@ -719,6 +751,55 @@ const handleDeleteCategory = (cat) => {
             </button>
           </div>
 
+        </div>
+
+        <!-- Bento Action Strip: Promote to Project / Send as Task / Copy for AI -->
+        <div class="mt-2 pt-2 border-t border-black/5 dark:border-white/10 flex items-center justify-between gap-1.5 flex-wrap">
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              @click="handlePromoteToProject(idea)"
+              class="min-h-[34px] px-2.5 py-1 rounded-xl bg-violet-600 text-white text-[11px] font-bold hover:bg-violet-700 active:scale-95 transition cursor-pointer flex items-center gap-1"
+              title="تحويل الفكرة إلى مشروع جديد"
+            >
+              <span>🚀</span>
+              <span>تحويل لمشروع</span>
+            </button>
+
+            <div v-if="liveProjectsForIdeas.length > 0" class="relative">
+              <button
+                type="button"
+                @click="sendToProjectIdeaId = sendToProjectIdeaId === idea.id ? null : idea.id"
+                class="min-h-[34px] px-2.5 py-1 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:border-violet-400 transition cursor-pointer"
+                title="إرسال كمهمة لمشروع موجود"
+              >
+                📌 إرسال لمشروع
+              </button>
+              <div
+                v-if="sendToProjectIdeaId === idea.id"
+                class="absolute bottom-full mb-1.5 right-0 z-30 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1 space-y-0.5 max-h-48 overflow-y-auto"
+              >
+                <button
+                  v-for="proj in liveProjectsForIdeas"
+                  :key="proj.id"
+                  type="button"
+                  @click="handleSendIdeaToProject(idea, proj.id)"
+                  class="w-full text-right px-2.5 py-2 rounded-lg text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-violet-50 dark:hover:bg-violet-950/50 truncate cursor-pointer"
+                >
+                  {{ proj.icon || '📁' }} {{ proj.name }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            @click="copyIdeaForAi(idea)"
+            class="min-h-[34px] px-2.5 py-1 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-[11px] font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-600 hover:text-white transition cursor-pointer"
+            title="نسخ الفكرة لمناقشتها مع الذكاء الاصطناعي"
+          >
+            AI ✨
+          </button>
         </div>
 
       </div>

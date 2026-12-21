@@ -2,6 +2,7 @@
 import { store } from '../store'
 import { computed, ref } from 'vue'
 import MentionText from './MentionText.vue'
+import SubtasksList from './SubtasksList.vue'
 
 const projectTasks = computed(() => store.tasks.filter(t => t.projectId === store.activeProjectId))
 
@@ -375,6 +376,14 @@ const bulkCopyTitles = () => {
           </span>
         </div>
 
+        <!-- Subtasks inside Mobile Task Card -->
+        <SubtasksList
+          :subtasks="task.subtasks || []"
+          @add="(t) => store.addProjectTaskSubtask(task.id, t)"
+          @toggle="(sid) => store.toggleProjectTaskSubtask(task.id, sid)"
+          @delete="(sid) => store.deleteProjectTaskSubtask(task.id, sid)"
+        />
+
         <!-- Footer Action Strip: Clean, Balanced Touch Targets -->
         <div class="grid grid-cols-3 gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800" @click.stop>
           <button
@@ -494,6 +503,12 @@ const bulkCopyTitles = () => {
                   <MentionText v-if="task.description" :content="task.description" />
                   <span v-else class="text-slate-400 italic">لا توجد ملاحظات تفصيلية.</span>
                 </div>
+                <SubtasksList
+                  :subtasks="task.subtasks || []"
+                  @add="(t) => store.addProjectTaskSubtask(task.id, t)"
+                  @toggle="(sid) => store.toggleProjectTaskSubtask(task.id, sid)"
+                  @delete="(sid) => store.deleteProjectTaskSubtask(task.id, sid)"
+                />
               </td>
               <td class="py-4 px-5">
                 <span :class="['inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-bold border', getStatusColor(task.status)]">

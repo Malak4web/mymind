@@ -519,7 +519,7 @@ class ProjectController extends Controller
         $completedStatus = $project->completed_status ?? 'مكتمل';
         $tasks = Task::where('project_id', $project->id)
             ->orderByDesc('updated_at')
-            ->get(['id', 'title', 'description', 'status', 'priority', 'deadline', 'updated_at']);
+            ->get(['id', 'title', 'description', 'status', 'priority', 'deadline', 'subtasks', 'updated_at']);
 
         $openTasks = $tasks->filter(fn($t) => $t->status !== $completedStatus)->values();
         $notes = \App\Models\Note::where('project_id', $project->id)
@@ -568,6 +568,15 @@ class ProjectController extends Controller
                 $lines[] = "- [ ] **{$t->title}**{$metaStr}";
                 if (!empty($t->description)) {
                     $lines[] = "  - " . str_replace("\n", " ", mb_substr(strip_tags($t->description), 0, 240));
+                }
+                if (!empty($t->subtasks) && is_array($t->subtasks)) {
+                    foreach ($t->subtasks as $st) {
+                        $mark = !empty($st['completed']) ? 'x' : ' ';
+                        $stTitle = $st['title'] ?? '';
+                        if ($stTitle !== '') {
+                            $lines[] = "  - [{$mark}] {$stTitle}";
+                        }
+                    }
                 }
             }
         }

@@ -164,6 +164,10 @@ const todayHabitsStats = computed(() => {
   return { done, total: habits.length }
 })
 
+const activeChallengesCount = computed(() =>
+  (store.challenges || []).filter(c => c.status !== 'completed' && c.status !== 'cancelled').length
+)
+
 // Live projects ranked by Activity
 const computeActivityScore = (p) => {
   const now = Date.now()
@@ -449,6 +453,10 @@ const handleCreateProject = async () => {
             <div v-if="todayHabitsStats.total > 0" class="border-r border-white/15 pr-3">
               <span class="text-lg font-black text-emerald-300">{{ todayHabitsStats.done }}/{{ todayHabitsStats.total }}</span>
               <span class="text-[11px] text-slate-300 mr-1">عادات</span>
+            </div>
+            <div v-if="activeChallengesCount > 0" class="border-r border-white/15 pr-3">
+              <span class="text-lg font-black text-amber-300">{{ activeChallengesCount }}</span>
+              <span class="text-[11px] text-slate-300 mr-1">تحديات</span>
             </div>
           </div>
         </div>

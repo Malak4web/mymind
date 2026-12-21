@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import BentoHome from '../components/BentoHome.vue'
 import ProjectWall from '../components/ProjectWall.vue'
 import QuickCaptureModal from '../components/QuickCaptureModal.vue'
+import SubtasksList from '../components/SubtasksList.vue'
 import { store } from '../store'
 
 describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
@@ -121,5 +122,39 @@ describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
       projectId: 1
     }))
     captureSpy.mockRestore()
+  })
+
+  it('SubtasksList allows adding, toggling, and deleting subtasks', async () => {
+    const wrapper = mount(SubtasksList, {
+      props: {
+        subtasks: [
+          { id: 's1', title: 'تجهيز الألوان', completed: false }
+        ]
+      }
+    })
+    expect(wrapper.text()).toContain('مهام فرعية (0/1)')
+    // Expand subtasks
+    await wrapper.find('button').trigger('click')
+    expect(wrapper.text()).toContain('تجهيز الألوان')
+
+    // Add a new subtask
+    await wrapper.find('input[type="text"]').setValue('رفع الخطوط')
+    await wrapper.find('form').trigger('submit.prevent')
+    expect(wrapper.emitted('add')[0]).toEqual(['رفع الخطوط'])
+
+    // Toggle existing subtask
+    const subBtn = wrapper.findAll('button').find(b => b.text().includes('تجهيز الألوان'))
+    await subBtn.trigger('click')
+    expect(wrapper.emitted('toggle')[0]).toEqual(['s1'])
+  })
+
+  it('store.toggleProjectTaskDoneFromDaily syncs status across tasks and allProjectTasks', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) })
+    store.allProjectTasks = [
+      { id: 101, projectId: 1, projectName: 'موقع شركة النور', title: 'تعديل الصفحة الرئيسية', status: 'قيد العمل', projectCompletedStatus: 'مكتمل', subtasks: [] }
+    ]
+    await store.toggleProjectTaskDoneFromDaily(store.allProjectTasks[0])
+    expect(store.allProjectTasks[0].status).toBe('مكتمل')
+    expect(store.tasks.find(t => t.id === 101).status).toBe('مكتمل')
   })
 })

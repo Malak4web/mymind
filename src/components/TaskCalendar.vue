@@ -135,6 +135,112 @@ const openEditTask = (taskId) => {
   store.isTaskModalOpen = true
 }
 
+// Unified Agenda state (Projects + Daily Tasks + Social Posts)
+const selectedAgendaDate = ref(todayDateString.value)
+
+const agendaDaysStrip = computed(() => {
+  const days = []
+  const base = new Date()
+  for (let i = -1; i <= 6; i++) {
+    const d = new Date(base)
+    d.setDate(base.getDate() + i)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const dayNum = String(d.getDate()).padStart(2, '0')
+    const key = `${y}-${m}-${dayNum}`
+    days.push({
+      key,
+      dayNumber: d.getDate(),
+      dayName: weekdays[d.getDay()],
+      isToday: key === todayDateString.value
+    })
+  }
+  return days
+})
+
+const unifiedAgendaItems = computed(() => {
+  const target = selectedAgendaDate.value
+  const items = []
+
+  // 1. Project Tasks across all projects
+  const sourceTasks = (store.allProjectTasks && store.allProjectTasks.length > 0)
+    ? store.allProjectTasks
+    : projectTasks.value
+  sourceTasks.forEach(t => {
+    const due = t.deadline ? String(t.deadline).slice(0, 10) : null
+    if (due === target) {
+      const doneStatus = t.projectCompletedStatus || 'مكتمل'
+      items.push({
+        uid: `proj-${t.id}`,
+        kind: 'project',
+        id: t.id,
+        projectId: t.projectId,
+        title: t.title,
+        subtitle: t.projectName || 'مشروع',
+        badge: t.status,
+        completed: t.status === doneStatus,
+        raw: t
+      })
+    }
+  })
+
+  // 2. Daily Tasks
+  ;(store.dailyTasks || []).forEach(dt => {
+    const due = dt.dueDate ? String(dt.dueDate).slice(0, 10) : todayDateString.value
+    if (due === target) {
+      items.push({
+        uid: `daily-${dt.id}`,
+        kind: 'daily',
+        id: dt.id,
+        title: dt.title,
+        subtitle: `يومياتي • ${dt.category || 'عام'}`,
+        badge: dt.dueTime || 'يومي',
+        completed: Boolean(dt.completed),
+        raw: dt
+      })
+    }
+  })
+
+  // 3. Scheduled Social Posts
+  ;(store.socialPosts || []).forEach(sp => {
+    const sched = sp.scheduled_at ? String(sp.scheduled_at).slice(0, 10) : null
+    if (sched === target) {
+      items.push({
+        uid: `social-${sp.id}`,
+        kind: 'social',
+        id: sp.id,
+        title: sp.caption || sp.title || 'منشور مجدول',
+        subtitle: `سوشيال • ${sp.platform || ''}`,
+        badge: sp.status || 'مجدول',
+        completed: sp.status === 'published',
+        raw: sp
+      })
+    }
+  })
+
+  return items
+})
+
+const rescheduleAgendaItemTomorrow = async (item) => {
+  const d = new Date(`${selectedAgendaDate.value}T12:00:00`)
+  d.setDate(d.getDate() + 1)
+  const nextKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  if (item.kind === 'project') {
+    await store.rescheduleProjectTask(item.id, nextKey)
+  } else if (item.kind === 'daily') {
+    await store.updateDailyTask(item.id, { dueDate: nextKey })
+    store.toastSuccess('تم تأجيل المهمة لليوم التالي')
+  }
+}
+
+const toggleAgendaItem = async (item) => {
+  if (item.kind === 'project') {
+    await store.toggleProjectTaskDoneFromDaily(item.raw)
+  } else if (item.kind === 'daily') {
+    await store.toggleDailyTask(item.id)
+  }
+}
+
 // Custom status badge colors inside cell items
 const getStatusPillStyle = (status) => {
   if (!status) return 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-900 dark:border-slate-800 dark:text-slate-300 border-r-2 border-r-slate-400 border-l-0'
@@ -197,6 +303,99 @@ const getStatusPillStyle = (status) => {
         </button>
       </div>
     </div>
+
+    <!-- Unified Agenda Strip (Projects + Daily Tasks + Social Posts) -->
+    <section class="bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-xs sm:text-sm font-black text-slate-900 dark:text-white">الأجندة الموحدة</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">مهام المشاريع + يومياتي + السوشيال في خط زمني واحد</p>
+        </div>
+        <button
+          type="button"
+          @click="selectedAgendaDate = todayDateString"
+          class="min-h-[34px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-violet-600 dark:text-violet-400 cursor-pointer"
+        >
+          اليوم
+        </button>
+      </div>
+
+      <!-- 7-Day Thumb Scroll Strip -->
+      <div class="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+        <button
+          v-for="day in agendaDaysStrip"
+          :key="day.key"
+          type="button"
+          @click="selectedAgendaDate = day.key"
+          :class="[
+            'min-w-[58px] min-h-[54px] px-2.5 py-1.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 transition cursor-pointer shrink-0 border',
+            selectedAgendaDate === day.key
+              ? 'bg-violet-600 text-white border-violet-600 shadow-sm font-black'
+              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200/80 dark:border-slate-800 font-bold'
+          ]"
+        >
+          <span class="text-[10px] opacity-80">{{ day.isToday ? 'اليوم' : day.dayName }}</span>
+          <span class="text-sm font-black">{{ day.dayNumber }}</span>
+        </button>
+      </div>
+
+      <!-- Unified Agenda Items -->
+      <div v-if="unifiedAgendaItems.length > 0" class="space-y-2">
+        <div
+          v-for="item in unifiedAgendaItems"
+          :key="item.uid"
+          class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2.5"
+        >
+          <div class="flex items-center gap-2.5 min-w-0 flex-1">
+            <button
+              v-if="item.kind !== 'social'"
+              type="button"
+              @click="toggleAgendaItem(item)"
+              :class="[
+                'w-6 h-6 rounded-lg border-2 flex items-center justify-center shrink-0 transition cursor-pointer',
+                item.completed ? 'bg-emerald-500 border-emerald-500 text-white' : 'border-slate-300 dark:border-slate-600'
+              ]"
+            >
+              <span v-if="item.completed" class="text-xs font-black">✓</span>
+            </button>
+            <span v-else class="text-base shrink-0">📱</span>
+
+            <div class="min-w-0 flex-1">
+              <div :class="['text-xs sm:text-sm font-extrabold truncate', item.completed ? 'line-through text-slate-400' : 'text-slate-900 dark:text-white']">
+                {{ item.title }}
+              </div>
+              <div class="flex items-center gap-1.5 mt-0.5">
+                <span
+                  :class="[
+                    'text-[10px] font-bold px-2 py-0.5 rounded-full',
+                    item.kind === 'project'
+                      ? 'bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                      : item.kind === 'daily'
+                        ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                        : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                  ]"
+                >
+                  {{ item.subtitle }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            v-if="item.kind !== 'social' && !item.completed"
+            type="button"
+            @click="rescheduleAgendaItemTomorrow(item)"
+            class="min-h-[34px] px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:bg-violet-600 hover:text-white transition cursor-pointer shrink-0"
+            title="تأجيل لليوم التالي"
+          >
+            غداً ←
+          </button>
+        </div>
+      </div>
+      <div v-else class="text-center py-4 text-xs text-slate-400">
+        يومك رايق في التاريخ ده — مفيش مواعيد مسجلة.
+      </div>
+    </section>
 
     <!-- Mobile Day List / Agenda View (< 640px screens) -->
     <div class="block sm:hidden space-y-3">

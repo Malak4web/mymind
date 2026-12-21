@@ -76,6 +76,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('/project-categories/{id}', [ProjectCategoryController::class, 'destroy']);
 
     // Tasks CRUD
+    Route::get('/tasks/all', [TaskController::class, 'allForUser']);
     Route::get('/projects/{projectId}/tasks', [TaskController::class, 'index']);
     Route::post('/projects/{projectId}/tasks', [TaskController::class, 'store']);
     Route::put('/tasks/{id}', [TaskController::class, 'update']);

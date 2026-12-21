@@ -5,12 +5,75 @@ namespace App\Http\Controllers;
 use App\Events\DataChanged;
 use App\Models\Project;
 use App\Models\Task;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 class TaskController extends Controller
 {
+    private function ensureTaskEnhancementColumns(): void
+    {
+        try {
+            if (!Schema::hasColumn('tasks', 'subtasks')) {
+                Schema::table('tasks', function (Blueprint $table) {
+                    $table->json('subtasks')->nullable()->after('priority');
+                });
+            }
+            if (!Schema::hasColumn('tasks', 'show_in_daily')) {
+                Schema::table('tasks', function (Blueprint $table) {
+                    $table->boolean('show_in_daily')->default(true)->after('subtasks');
+                });
+            }
+        } catch (\Throwable $e) {
+            // Non-fatal
+        }
+    }
+
+    /**
+     * All tasks across every accessible live project (powers Today Hub & Unified Calendar).
+     */
+    public function allForUser(Request $request)
+    {
+        $this->ensureTaskEnhancementColumns();
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['error' => 'Unauthenticated'], 401);
+        }
+
+        $projects = Project::where('is_deleted', false)
+            ->where(function ($q) use ($user) {
+                $q->where('user_id', $user->id)
+                  ->orWhereHas('users', function ($uq) use ($user) {
+                      $uq->where('users.id', $user->id);
+                  });
+            })
+            ->get(['id', 'name', 'icon', 'accent_color', 'completed_status', 'statuses'])
+            ->keyBy('id');
+
+        if ($projects->isEmpty()) {
+            return response()->json([]);
+        }
+
+        $tasks = Task::whereIn('project_id', $projects->keys())
+            ->orderByDesc('updated_at')
+            ->get()
+            ->map(function ($t) use ($projects) {
+                $proj = $projects->get($t->project_id);
+                $arr = $t->toArray();
+                $arr['subtasks'] = is_array($t->subtasks) ? $t->subtasks : [];
+                $arr['show_in_daily'] = $t->show_in_daily ?? true;
+                $arr['project_name'] = $proj?->name ?? '';
+                $arr['project_icon'] = $proj?->icon ?? '📁';
+                $arr['project_completed_status'] = $proj?->completed_status ?? 'مكتمل';
+                return $arr;
+            });
+
+        return response()->json($tasks);
+    }
+
     public function index($projectId)
     {
+        $this->ensureTaskEnhancementColumns();
         $project = $this->authorizedProject($projectId);
 
         return response()->json($project->tasks()->with(['attachments', 'customFieldValues.definition', 'comments'])->get());
@@ -18,6 +81,7 @@ class TaskController extends Controller
 
     public function store(Request $request, $projectId)
     {
+        $this->ensureTaskEnhancementColumns();
         $project = $this->authorizedProject($projectId);
         $this->assertPermission('manage-tasks');
 
@@ -27,7 +91,9 @@ class TaskController extends Controller
             'status' => 'nullable|string',
             'priority' => 'nullable|string|max:255',
             'start_date' => 'nullable|date',
-            'deadline' => 'nullable|date'
+            'deadline' => 'nullable|date',
+            'subtasks' => 'nullable|array',
+            'show_in_daily' => 'nullable|boolean'
         ]);
 
         if (!empty($validated['start_date'])) {
@@ -62,7 +128,9 @@ class TaskController extends Controller
             'status' => $validated['status'] ?? ($project->statuses[0] ?? 'بانتظار البدء'),
             'priority' => $validated['priority'] ?? 'متوسط',
             'start_date' => $validated['start_date'] ?? null,
-            'deadline' => $validated['deadline'] ?? null
+            'deadline' => $validated['deadline'] ?? null,
+            'subtasks' => $validated['subtasks'] ?? [],
+            'show_in_daily' => $validated['show_in_daily'] ?? true
         ]);
 
         try {
@@ -78,6 +146,7 @@ class TaskController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->ensureTaskEnhancementColumns();
         $task = Task::findOrFail($id);
         $this->authorizedProject($task->project_id, withTrashed: true);
         $this->assertPermission('manage-tasks');
@@ -89,7 +158,9 @@ class TaskController extends Controller
             'priority' => 'nullable|string|max:255',
             'start_date' => 'nullable|date',
             'deadline' => 'nullable|date',
-            'project_id' => 'nullable|integer|exists:projects,id'
+            'project_id' => 'nullable|integer|exists:projects,id',
+            'subtasks' => 'nullable|array',
+            'show_in_daily' => 'nullable|boolean'
         ]);
 
         // Moving a task between projects requires access to the destination too.
