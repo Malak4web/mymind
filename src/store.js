@@ -1343,6 +1343,146 @@ export const store = reactive({
       }
     },
 
+    async updateProjectTaskFromDaily(taskId, patch = {}) {
+      const targetProj = patch.projectId ? this.projects.find(p => p.id === Number(patch.projectId)) : null
+      const applyPatch = (t) => {
+        if (t.id !== taskId) return t
+        const next = { ...t }
+        if (patch.title !== undefined) next.title = patch.title
+        if (patch.description !== undefined) next.description = patch.description
+        if (patch.priority !== undefined) next.priority = patch.priority
+        if (patch.deadline !== undefined) next.deadline = patch.deadline
+        if (targetProj) {
+          next.projectId = targetProj.id
+          next.projectName = targetProj.name
+          next.projectIcon = targetProj.icon || '📁'
+          next.projectCompletedStatus = targetProj.completedStatus || 'مكتمل'
+        }
+        return next
+      }
+
+      this.allProjectTasks = (this.allProjectTasks || []).map(applyPatch)
+      if (targetProj && this.activeProjectId && targetProj.id !== this.activeProjectId) {
+        this.tasks = (this.tasks || []).filter(t => t.id !== taskId)
+      } else {
+        this.tasks = (this.tasks || []).map(applyPatch)
+      }
+
+      const apiBody = {}
+      if (patch.title !== undefined) apiBody.title = patch.title
+      if (patch.description !== undefined) apiBody.description = patch.description
+      if (patch.priority !== undefined) apiBody.priority = patch.priority
+      if (patch.deadline !== undefined) apiBody.deadline = patch.deadline
+      if (targetProj) apiBody.project_id = targetProj.id
+
+      try {
+        const res = await fetch(`${this.apiBase}/tasks/${taskId}`, {
+          method: 'PUT',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(apiBody)
+        })
+        if (res.ok && targetProj && this.activeProjectId === targetProj.id) {
+          await this.loadTasks(true)
+        }
+        return res.ok
+      } catch (e) {
+        return false
+      }
+    },
+
+    async moveDailyTaskToProject(dailyTask, targetProjectId, overrides = {}) {
+      if (!dailyTask || !targetProjectId) return false
+      const proj = this.projects.find(p => p.id === Number(targetProjectId))
+      if (!proj) return false
+      const title = (overrides.title ?? dailyTask.title ?? '').trim()
+      if (!title) return false
+      const description = overrides.notes !== undefined ? overrides.notes : (dailyTask.notes || '')
+      const priority = overrides.priority || dailyTask.priority || 'متوسطة'
+      const mappedPriority = (priority === 'عالية' || priority === 'high' || priority === 'عاجل')
+        ? 'عاجل'
+        : (priority === 'منخفضة' || priority === 'low' || priority === 'منخفض')
+          ? 'منخفض'
+          : 'متوسط'
+      const status = dailyTask.completed ? (proj.completedStatus || 'مكتمل') : (proj.statuses?.[0] || 'بانتظار البدء')
+      const deadline = overrides.dueDate !== undefined ? overrides.dueDate : (dailyTask.dueDate || this.getTodayDateKey())
+      const subtasks = Array.isArray(dailyTask.subtasks) ? dailyTask.subtasks : []
+
+      try {
+        const res = await fetch(`${this.apiBase}/projects/${proj.id}/tasks`, {
+          method: 'POST',
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            title,
+            description: description || null,
+            status,
+            priority: mappedPriority,
+            deadline: deadline || null,
+            subtasks,
+            show_in_daily: true
+          })
+        })
+        if (res.ok) {
+          const created = await res.json()
+          const normalized = {
+            id: created.id,
+            projectId: proj.id,
+            projectName: proj.name,
+            projectIcon: proj.icon || '📁',
+            projectCompletedStatus: proj.completedStatus || 'مكتمل',
+            title,
+            description: description || null,
+            status,
+            priority: mappedPriority,
+            deadline: deadline || null,
+            subtasks,
+            showInDaily: true
+          }
+          this.allProjectTasks = [normalized, ...(this.allProjectTasks || []).filter(t => t.id !== created.id)]
+          if (this.activeProjectId === proj.id) {
+            await this.loadTasks(true)
+          }
+          await this.deleteDailyTask(dailyTask.id)
+          return true
+        }
+        return false
+      } catch (e) {
+        return false
+      }
+    },
+
+    async moveProjectTaskToDaily(projectTask, overrides = {}) {
+      if (!projectTask) return false
+      const doneStatus = projectTask.projectCompletedStatus || 'مكتمل'
+      const title = (overrides.title ?? projectTask.title ?? '').trim()
+      if (!title) return false
+      await this.addDailyTask({
+        title,
+        notes: overrides.notes !== undefined ? overrides.notes : (projectTask.description || ''),
+        category: overrides.category || 'عام',
+        priority: overrides.priority || 'متوسطة',
+        dueDate: overrides.dueDate || projectTask.deadline || this.getTodayDateKey(),
+        dueTime: overrides.dueTime || '',
+        completed: projectTask.status === doneStatus,
+        subtasks: Array.isArray(projectTask.subtasks) ? projectTask.subtasks : []
+      })
+      await this.deleteProjectTaskFromDaily(projectTask.id)
+      return true
+    },
+
+    async deleteProjectTaskFromDaily(taskId) {
+      this.allProjectTasks = (this.allProjectTasks || []).filter(t => t.id !== taskId)
+      this.tasks = (this.tasks || []).filter(t => t.id !== taskId)
+      try {
+        await fetch(`${this.apiBase}/tasks/${taskId}`, {
+          method: 'DELETE',
+          headers: this.getAuthHeaders()
+        })
+        return true
+      } catch (e) {
+        return false
+      }
+    },
+
     async updateProjectTaskSubtasks(taskId, subtasks) {
       const clean = Array.isArray(subtasks) ? subtasks : []
       const patchList = (list) => (list || []).map(t => t.id === taskId ? { ...t, subtasks: clean } : t)
