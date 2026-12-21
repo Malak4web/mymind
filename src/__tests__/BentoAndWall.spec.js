@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import BentoHome from '../components/BentoHome.vue'
 import ProjectWall from '../components/ProjectWall.vue'
@@ -8,6 +8,8 @@ import { store } from '../store'
 
 describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
   beforeEach(() => {
+    vi.restoreAllMocks()
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve([]) })
     store.isAuthenticated = true
     store.currentUser = { id: 1, name: 'أحمد علي', role: { name: 'مدير' } }
     store.projects = [
@@ -69,6 +71,21 @@ describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
     store.activeProjectId = 1
     store.activeProjectSection = null
     store.isQuickCaptureOpen = false
+    store.socialAccounts = [
+      { id: 10, project_id: 2, platform: 'instagram', account_id: 'ig_p2', account_name: 'إنستجرام السعادة', followers_count: 15000, status: 'connected' },
+      { id: 11, project_id: null, platform: 'facebook', account_id: 'fb_unassigned', account_name: 'صفحة حرة غير مرتبطة', followers_count: 3200, status: 'connected' },
+      { id: 12, project_id: 1, platform: 'linkedin', account_id: 'li_p1', account_name: 'لينكدإن النور', followers_count: 4500, status: 'connected' },
+    ]
+    store.socialPosts = [
+      { id: 201, status: 'scheduled', account_ids: ['ig_p2'], platforms: ['instagram'], content: 'مجدول السعادة', media_urls: [] },
+      { id: 202, status: 'published', account_ids: ['ig_p2'], platforms: ['instagram'], content: 'منشور السعادة', media_urls: [] },
+      { id: 203, status: 'published', account_ids: ['li_p1'], platforms: ['linkedin'], content: 'منشور النور', media_urls: [] },
+    ]
+    store.socialSummary = { total_accounts: 3, total_posts: 99, scheduled_posts: 88, published_posts: 11, draft_posts: 0, failed_posts: 0, by_project: [] }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('BentoHome ranks active projects at top and shows Today Pulse', () => {
@@ -156,5 +173,54 @@ describe('mymind Redesign: BentoHome, ProjectWall & QuickCapture', () => {
     await store.toggleProjectTaskDoneFromDaily(store.allProjectTasks[0])
     expect(store.allProjectTasks[0].status).toBe('مكتمل')
     expect(store.tasks.find(t => t.id === 101).status).toBe('مكتمل')
+  })
+
+  it('ProjectWall social wall card shows per-project stats instead of global store.socialSummary', () => {
+    store.activeProjectId = 2
+    store.activeProjectSection = null
+
+    const wrapper = mount(ProjectWall)
+    // Project 2 has 1 linked channel, 1 scheduled post, 2 total posts (NOT global 88 scheduled / 99 total!)
+    expect(wrapper.text()).toContain('السوشيال ميديا')
+    expect(wrapper.text()).toContain('1 مجدول • 2 منشور')
+    expect(wrapper.text()).not.toContain('88 مجدول')
+    expect(wrapper.text()).not.toContain('99 منشور')
+  })
+
+  it('ProjectWall social section uses persistent bidirectional channel linker and mounts scoped SocialMediaBoard', async () => {
+    store.activeProjectId = 2
+    store.activeProjectSection = 'social'
+    const assignSpy = vi.spyOn(store, 'assignSocialAccountToProject').mockResolvedValue({ id: 11, project_id: 2 })
+    vi.spyOn(store, 'loadSocialAccounts').mockResolvedValue(store.socialAccounts)
+    vi.spyOn(store, 'loadSocialPosts').mockResolvedValue(store.socialPosts)
+    vi.spyOn(store, 'loadSocialSettings').mockResolvedValue()
+    vi.spyOn(store, 'loadSocialSummary').mockResolvedValue()
+    vi.spyOn(store, 'loadSocialAnalytics').mockResolvedValue({})
+
+    const wrapper = mount(ProjectWall, {
+      global: { stubs: { Teleport: true } },
+    })
+
+    // Shows linked channel for project 2 and unassigned channel available to link
+    expect(wrapper.text()).toContain('إنستجرام السعادة')
+    expect(wrapper.text()).toContain('صفحة حرة غير مرتبطة')
+
+    // Click "ربط بالمشروع" on unassigned channel -> calls assignSocialAccountToProject(11, 2)
+    const linkBtn = wrapper.findAll('button').find(b => b.text().includes('ربط بالمشروع'))
+    expect(linkBtn).toBeDefined()
+    await linkBtn.trigger('click')
+    expect(assignSpy).toHaveBeenCalledWith(11, 2)
+
+    // Click "إزالة الربط" on linked channel -> calls assignSocialAccountToProject(10, null)
+    const unlinkBtn = wrapper.findAll('button').find(b => b.text().includes('إزالة الربط'))
+    expect(unlinkBtn).toBeDefined()
+    await unlinkBtn.trigger('click')
+    expect(assignSpy).toHaveBeenCalledWith(10, null)
+
+    // SocialMediaBoard mounted inside ProjectWall must receive projectId = 2 (no global 'كل المشاريع' bar)
+    const board = wrapper.findComponent({ name: 'SocialMediaBoard' })
+    expect(board.exists()).toBe(true)
+    expect(board.props('projectId')).toBe(2)
+    expect(wrapper.text()).not.toContain('كل المشاريع')
   })
 })

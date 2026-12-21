@@ -15,6 +15,12 @@ describe('SocialMediaBoard.vue and Social Media Management Features', () => {
     store.loadSocialAccounts = vi.fn().mockResolvedValue()
     store.loadSocialPosts = vi.fn().mockResolvedValue()
     store.loadSocialSettings = vi.fn().mockResolvedValue()
+    store.loadSocialSummary = vi.fn().mockResolvedValue()
+    store.loadSocialAnalytics = vi.fn().mockResolvedValue({})
+    store.projects = [
+      { id: 10, name: 'مشروع شركة النور', icon: '🚀', accentColor: 'indigo' },
+      { id: 20, name: 'مشروع مطعم السعادة', icon: '📱', accentColor: 'rose' },
+    ]
 
     store.currentUser = { id: 42, name: 'سارة أحمد', role: { name: 'مدير' } }
 
@@ -633,6 +639,284 @@ describe('SocialMediaBoard.vue and Social Media Management Features', () => {
     expect(wrapper.text()).toContain('قناة اليوتيوب التقنية')
     expect(wrapper.text()).not.toContain('صفحة فيسبوك التحليلية')
     expect(wrapper.text()).toContain('15,000')
+  })
+
+  it('enforces Mobile-First Bento design system (dir="rtl", rounded-3xl, min-h-[44px], dark mode, MobileBottomSheet)', async () => {
+    const wrapper = mount(SocialMediaBoard, {
+      global: { stubs: { Teleport: true } },
+    })
+
+    const root = wrapper.find('[dir="rtl"]')
+    expect(root.exists()).toBe(true)
+
+    const html = wrapper.html()
+    expect(html).toContain('rounded-3xl')
+    expect(html).toContain('min-h-[44px]')
+    expect(html).toContain('dark:bg-slate-900')
+
+    // Open composer -> must render inside MobileBottomSheet
+    const newPostBtn = wrapper.findAll('button').find(b => b.text().includes('منشور جديد'))
+    await newPostBtn.trigger('click')
+    expect(wrapper.find('.mobile-bottom-sheet').exists()).toBe(true)
+  })
+
+  it('filters channels and posts by project filter pills (all, unassigned, specific project)', async () => {
+    store.socialAccounts = [
+      { id: 1, project_id: 10, platform: 'facebook', account_id: 'fb_p10', account_name: 'صفحة النور', followers_count: 1000, status: 'connected' },
+      { id: 2, project_id: 20, platform: 'instagram', account_id: 'ig_p20', account_name: 'إنستجرام السعادة', followers_count: 2000, status: 'connected' },
+      { id: 3, project_id: null, platform: 'linkedin', account_id: 'li_un', account_name: 'لينكدإن مستقل', followers_count: 500, status: 'connected' },
+    ]
+    store.socialPosts = [
+      { id: 101, content: 'منشور النور الحصري', platforms: ['facebook'], account_ids: ['fb_p10'], status: 'published', media_urls: [] },
+      { id: 102, content: 'منشور السعادة الحصري', platforms: ['instagram'], account_ids: ['ig_p20'], status: 'published', media_urls: [] },
+      { id: 103, content: 'منشور مستقل عام', platforms: ['linkedin'], account_ids: ['li_un'], status: 'published', media_urls: [] },
+    ]
+
+    const wrapper = mount(SocialMediaBoard)
+
+    expect(wrapper.text()).toContain('كل المشاريع')
+    expect(wrapper.text()).toContain('غير مرتبط')
+    expect(wrapper.text()).toContain('منشور النور الحصري')
+    expect(wrapper.text()).toContain('منشور السعادة الحصري')
+
+    // Click project 10 pill
+    const proj10Pill = wrapper.findAll('button').find(b => b.text().includes('مشروع شركة النور'))
+    expect(proj10Pill).toBeDefined()
+    await proj10Pill.trigger('click')
+
+    expect(wrapper.text()).toContain('منشور النور الحصري')
+    expect(wrapper.text()).not.toContain('منشور السعادة الحصري')
+    expect(wrapper.text()).not.toContain('منشور مستقل عام')
+
+    // Click unassigned pill
+    const unassignedPill = wrapper.findAll('button').find(b => b.text().includes('غير مرتبط'))
+    expect(unassignedPill).toBeDefined()
+    await unassignedPill.trigger('click')
+
+    expect(wrapper.text()).toContain('منشور مستقل عام')
+    expect(wrapper.text()).not.toContain('منشور النور الحصري')
+  })
+
+  it('scopes board strictly to props.projectId when mounted inside ProjectWall and preselects project in composer', async () => {
+    store.socialAccounts = [
+      { id: 1, project_id: 10, platform: 'facebook', account_id: 'fb_p10', account_name: 'صفحة النور', followers_count: 1000, status: 'connected' },
+      { id: 2, project_id: 20, platform: 'instagram', account_id: 'ig_p20', account_name: 'إنستجرام السعادة', followers_count: 2000, status: 'connected' },
+    ]
+    store.socialPosts = [
+      { id: 101, content: 'منشور مشروع 10', platforms: ['facebook'], account_ids: ['fb_p10'], status: 'published', media_urls: [] },
+      { id: 102, content: 'منشور مشروع 20', platforms: ['instagram'], account_ids: ['ig_p20'], status: 'published', media_urls: [] },
+    ]
+    store.createSocialPost = vi.fn().mockResolvedValue({ id: 999, status: 'draft' })
+
+    const wrapper = mount(SocialMediaBoard, {
+      props: { projectId: 10 },
+      global: { stubs: { Teleport: true } },
+    })
+
+    // Global project filter bar should be replaced by active project scope indicator
+    expect(wrapper.text()).not.toContain('كل المشاريع')
+    expect(wrapper.text()).toContain('صفحة النور')
+    expect(wrapper.text()).not.toContain('إنستجرام السعادة')
+    expect(wrapper.text()).toContain('منشور مشروع 10')
+    expect(wrapper.text()).not.toContain('منشور مشروع 20')
+
+    // Composer should preselect project 10 channels and pass project_id
+    const newPostBtn = wrapper.findAll('button').find(b => b.text().includes('منشور جديد'))
+    await newPostBtn.trigger('click')
+    expect(wrapper.text()).toContain('صفحة النور')
+    expect(wrapper.text()).not.toContain('إنستجرام السعادة')
+  })
+
+  it('allows assigning/reassigning a channel project from channel card via store.assignSocialAccountToProject', async () => {
+    store.assignSocialAccountToProject = vi.fn().mockResolvedValue({ id: 1, project_id: 10 })
+
+    const wrapper = mount(SocialMediaBoard)
+    const projectSelects = wrapper.findAll('select').filter(s =>
+      s.findAll('option').some(o => o.text().includes('مشروع شركة النور'))
+    )
+    expect(projectSelects.length).toBeGreaterThan(0)
+
+    await projectSelects[0].setValue('10')
+    expect(store.assignSocialAccountToProject).toHaveBeenCalledWith(1, 10)
+  })
+
+  it('displays separated per-project and per-channel analytics cards in analytics tab', async () => {
+    store.socialAnalytics = {
+      summary: { total_pages: 2, total_posts: 4, total_followers: 15000, total_likes: 300, total_comments: 60, total_shares: 30, total_interactions: 390, average_engagement_rate: 4.5, total_reach: 5000, total_impressions: 5000 },
+      projects: [
+        { project_id: 10, project_name: 'مشروع شركة النور', project_icon: '🚀', channels_count: 1, total_followers: 10000, posts_count: 3, total_interactions: 290, average_engagement_rate: 5.0 },
+        { project_id: null, project_name: 'غير مرتبط بمشروع', project_icon: '🌐', channels_count: 1, total_followers: 5000, posts_count: 1, total_interactions: 100, average_engagement_rate: 4.0 },
+      ],
+      pages: [
+        { id: 1, project_id: 10, project_name: 'مشروع شركة النور', platform: 'facebook', account_id: 'fb_page_101', account_name: 'صفحة الشركة الرسمية', followers_count: 10000, posts_count: 3, total_likes: 200, total_comments: 50, total_shares: 40, total_interactions: 290, engagement_rate: 5.0, likes_percentage: 69, comments_percentage: 17, shares_percentage: 14, interactions_per_post: 96.7 },
+      ],
+      posts: [],
+    }
+
+    const wrapper = mount(SocialMediaBoard)
+    const analyticsTab = wrapper.findAll('button').find(b => b.text().includes('نسب التحليلات والصفحات'))
+    await analyticsTab.trigger('click')
+
+    expect(wrapper.text()).toContain('إحصائيات المشاريع')
+    expect(wrapper.text()).toContain('إحصائيات القنوات والصفحات')
+    expect(wrapper.text()).toContain('مشروع شركة النور')
+    expect(wrapper.text()).toContain('غير مرتبط بمشروع')
+  })
+
+  it('uses store.askConfirm instead of browser confirm/alert and renders failed post error_message with retry', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => true)
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {})
+    store.askConfirm = vi.fn().mockResolvedValue(true)
+    store.deleteSocialPost = vi.fn().mockResolvedValue()
+    store.publishSocialPostNow = vi.fn().mockResolvedValue({ id: 500, status: 'published' })
+
+    store.socialPosts = [
+      {
+        id: 500,
+        content: 'منشور فشل نشره سابقاً',
+        platforms: ['facebook'],
+        account_ids: ['fb_page_101'],
+        status: 'failed',
+        error_message: 'Invalid OAuth access token.',
+        media_urls: [],
+      },
+    ]
+
+    const wrapper = mount(SocialMediaBoard, {
+      global: { stubs: { Teleport: true } },
+    })
+
+    expect(wrapper.text()).toContain('Invalid OAuth access token.')
+
+    // Retry publish button should use askConfirm / publishSocialPostNow, NEVER window.confirm
+    const retryBtn = wrapper.findAll('button').find(b => b.text().includes('إعادة المحاولة') || b.text().includes('نشر الآن'))
+    expect(retryBtn).toBeDefined()
+    await retryBtn.trigger('click')
+
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(alertSpy).not.toHaveBeenCalled()
+
+    // Edit modal must allow editing status & platforms
+    const editBtn = wrapper.findAll('button').find(b => b.text().includes('تعديل'))
+    expect(editBtn).toBeDefined()
+    await editBtn.trigger('click')
+    expect(wrapper.find('select').exists()).toBe(true)
+  })
+
+  it('keeps edit modal open when updateSocialPost fails and returns null', async () => {
+    store.updateSocialPost = vi.fn().mockResolvedValue(null)
+    store.socialPosts = [
+      {
+        id: 600,
+        content: 'منشور للتعديل',
+        platforms: ['facebook'],
+        account_ids: ['fb_page_101'],
+        status: 'failed',
+        error_message: 'Previous error',
+        media_urls: [],
+      },
+    ]
+
+    const wrapper = mount(SocialMediaBoard, {
+      global: { stubs: { Teleport: true } },
+    })
+
+    const editBtn = wrapper.findAll('button').find(b => b.text().includes('تعديل'))
+    await editBtn.trigger('click')
+    expect(wrapper.text()).toContain('تعديل المنشور')
+
+    const saveBtn = wrapper.findAll('button').find(b => b.text().includes('حفظ التعديلات'))
+    expect(saveBtn).toBeDefined()
+    await saveBtn.trigger('click')
+    await wrapper.vm.$nextTick()
+
+    expect(store.updateSocialPost).toHaveBeenCalled()
+    expect(wrapper.text()).toContain('تعديل المنشور')
+  })
+
+  it('does not double-count multi-account posts in analyticsSummary when scoped by projectId', async () => {
+    store.socialAccounts = [
+      { id: 1, project_id: 10, platform: 'facebook', account_id: 'fb_p10', account_name: 'FB 10', followers_count: 1000, status: 'connected' },
+      { id: 2, project_id: 10, platform: 'instagram', account_id: 'ig_p10', account_name: 'IG 10', followers_count: 2000, status: 'connected' },
+    ]
+    store.socialPosts = [
+      { id: 700, content: 'منشور مشترك في نفس المشروع', platforms: ['facebook', 'instagram'], account_ids: ['fb_p10', 'ig_p10'], status: 'published', media_urls: [], metrics: { likes: 10, comments: 5, shares: 2 } },
+    ]
+    store.socialAnalytics = {
+      summary: {
+        total_pages: 2,
+        total_posts: 1,
+        total_followers: 3000,
+        total_likes: 10,
+        total_comments: 5,
+        total_shares: 2,
+        total_interactions: 17,
+        average_engagement_rate: 1.28,
+        total_reach: 100,
+        total_impressions: 100,
+      },
+      projects: [
+        {
+          project_id: 10,
+          project_name: 'مشروع شركة النور',
+          channels_count: 2,
+          platforms: ['facebook', 'instagram'],
+          total_followers: 3000,
+          posts_count: 1,
+          total_interactions: 17,
+          average_engagement_rate: 1.28,
+        },
+      ],
+      pages: [
+        {
+          id: 1,
+          project_id: 10,
+          platform: 'facebook',
+          account_id: 'fb_p10',
+          account_name: 'FB 10',
+          followers_count: 1000,
+          posts_count: 1,
+          total_likes: 10,
+          total_comments: 5,
+          total_shares: 2,
+          total_views: 100,
+          total_interactions: 17,
+          engagement_rate: 1.7,
+          posts: [{ id: 700, content: 'منشور مشترك في نفس المشروع', metrics: { likes: 10, comments: 5, shares: 2, views: 100 } }],
+        },
+        {
+          id: 2,
+          project_id: 10,
+          platform: 'instagram',
+          account_id: 'ig_p10',
+          account_name: 'IG 10',
+          followers_count: 2000,
+          posts_count: 1,
+          total_likes: 10,
+          total_comments: 5,
+          total_shares: 2,
+          total_views: 100,
+          total_interactions: 17,
+          engagement_rate: 0.85,
+          posts: [{ id: 700, content: 'منشور مشترك في نفس المشروع', metrics: { likes: 10, comments: 5, shares: 2, views: 100 } }],
+        },
+      ],
+      posts: [],
+    }
+    store.loadSocialAnalytics = vi.fn().mockResolvedValue(store.socialAnalytics)
+
+    const wrapper = mount(SocialMediaBoard, {
+      props: { projectId: 10 },
+      global: { stubs: { Teleport: true } },
+    })
+
+    const analyticsTab = wrapper.findAll('button').find(b => b.text().includes('نسب التحليلات والصفحات'))
+    await analyticsTab.trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const text = wrapper.text()
+    expect(text).toContain('المنشورات المحللة1منشور منشور')
+    expect(text).toContain('إجمالي التفاعلات17إعجاب ومشاركة وتعليق')
   })
 })
 

@@ -39,10 +39,18 @@ class SocialMediaController extends Controller
     public function getAccounts(Request $request)
     {
         $user = $this->currentUser($request);
+        $projectFilter = $this->resolveProjectFilter($request->query('project_id'));
 
-        $accounts = SocialAccount::where('user_id', $user->id)
-            ->orderBy('created_at', 'desc')
-            ->get();
+        $query = SocialAccount::with('project:id,name,icon,accent_color')
+            ->where('user_id', $user->id);
+
+        if ($projectFilter['mode'] === 'unassigned') {
+            $query->whereNull('project_id');
+        } elseif ($projectFilter['mode'] === 'project') {
+            $query->where('project_id', $projectFilter['project']->id);
+        }
+
+        $accounts = $query->orderBy('created_at', 'desc')->get();
 
         return response()->json($accounts);
     }
@@ -64,10 +72,25 @@ class SocialMediaController extends Controller
             'followers_count' => 'nullable|integer',
             'metadata' => 'nullable|array',
             'status' => 'nullable|string|in:connected,expired,disconnected',
+            'project_id' => 'nullable|integer|exists:projects,id',
         ]);
 
-        $metaData = $validated['metadata'] ?? [];
-        $accessToken = $validated['access_token'] ?? null;
+        if (array_key_exists('project_id', $validated) && $validated['project_id'] !== null) {
+            $this->authorizedProject($validated['project_id']);
+        }
+
+        $existing = SocialAccount::where('user_id', $user->id)
+            ->where('platform', $validated['platform'])
+            ->where('account_id', $validated['account_id'])
+            ->first();
+
+        $existingMeta = is_array($existing?->metadata) ? $existing->metadata : [];
+        $incomingMeta = is_array($validated['metadata'] ?? null) ? $validated['metadata'] : [];
+        $metaData = array_merge($existingMeta, $incomingMeta);
+
+        $accessToken = !empty($validated['access_token'])
+            ? $validated['access_token']
+            : ($existing?->access_token ?? null);
 
         if ($validated['platform'] === 'youtube') {
             $ytSetting = SocialSetting::where('user_id', $user->id)->where('platform', 'youtube')->first();
@@ -81,6 +104,10 @@ class SocialMediaController extends Controller
             }
         }
 
+        $projectId = array_key_exists('project_id', $validated)
+            ? $validated['project_id']
+            : ($existing?->project_id ?? null);
+
         $account = SocialAccount::updateOrCreate(
             [
                 'user_id' => $user->id,
@@ -88,27 +115,70 @@ class SocialMediaController extends Controller
                 'account_id' => $validated['account_id'],
             ],
             [
+                'project_id' => $projectId,
                 'account_name' => $validated['account_name'],
-                'account_username' => $validated['account_username'] ?? null,
-                'avatar_url' => $validated['avatar_url'] ?? null,
+                'account_username' => array_key_exists('account_username', $validated) ? $validated['account_username'] : ($existing?->account_username ?? null),
+                'avatar_url' => array_key_exists('avatar_url', $validated) ? $validated['avatar_url'] : ($existing?->avatar_url ?? null),
                 'access_token' => $accessToken,
-                'followers_count' => $validated['followers_count'] ?? 0,
+                'followers_count' => $validated['followers_count'] ?? ($existing?->followers_count ?? 0),
                 'metadata' => $metaData,
                 'status' => $validated['status'] ?? 'connected',
             ]
         );
 
-        // Auto-import / sync initial posts and metrics for this connected account
-        try {
-            $this->syncPostsForAccount($account, $user);
-        } catch (\Throwable $e) {
-            Log::info('Initial sync error: ' . $e->getMessage());
+        // Auto-import / sync initial posts and metrics only on first connect or if never synced
+        if (!$existing || empty($existingMeta['last_synced_at'])) {
+            try {
+                $this->syncPostsForAccount($account, $user);
+            } catch (\Throwable $e) {
+                Log::info('Initial sync error: ' . $e->getMessage());
+            }
         }
+
+        $account->refresh();
+        $account->load('project:id,name,icon,accent_color');
 
         $this->broadcastChange($user->id, 'social_accounts');
         $this->broadcastChange($user->id, 'social_posts');
 
         return response()->json($account, 201);
+    }
+
+    /**
+     * Update a connected social account (e.g. assign/unlink project or rename).
+     */
+    public function updateAccount(Request $request, $id)
+    {
+        $user = $this->currentUser($request);
+        $account = SocialAccount::where('user_id', $user->id)->findOrFail($id);
+
+        $validated = $request->validate([
+            'project_id' => 'nullable|integer|exists:projects,id',
+            'account_name' => 'sometimes|required|string|max:255',
+        ]);
+
+        if (array_key_exists('project_id', $validated) && $validated['project_id'] !== null) {
+            $this->authorizedProject($validated['project_id']);
+        }
+
+        $updates = [];
+        if (array_key_exists('project_id', $validated)) {
+            $updates['project_id'] = $validated['project_id'];
+        }
+        if (array_key_exists('account_name', $validated)) {
+            $updates['account_name'] = $validated['account_name'];
+        }
+
+        if (!empty($updates)) {
+            $account->update($updates);
+        }
+
+        $account->load('project:id,name,icon,accent_color');
+
+        $this->broadcastChange($user->id, 'social_accounts');
+        $this->broadcastChange($user->id, 'social_posts');
+
+        return response()->json($account);
     }
 
     /**
@@ -160,6 +230,8 @@ class SocialMediaController extends Controller
     public function getPosts(Request $request)
     {
         $user = $this->currentUser($request);
+        $projectFilter = $this->resolveProjectFilter($request->query('project_id'));
+
         $this->purgeSamplePosts($user->id);
         $this->purgeOrphanPosts($user->id);
 
@@ -168,8 +240,23 @@ class SocialMediaController extends Controller
 
         $connectedAccountIds = SocialAccount::where('user_id', $user->id)
             ->pluck('account_id')
-            ->map('strval')
+            ->map(fn ($id) => (string) $id)
             ->toArray();
+
+        $scopedAccountIds = null;
+        if ($projectFilter['mode'] === 'project') {
+            $scopedAccountIds = SocialAccount::where('user_id', $user->id)
+                ->where('project_id', $projectFilter['project']->id)
+                ->pluck('account_id')
+                ->map(fn ($id) => (string) $id)
+                ->toArray();
+        } elseif ($projectFilter['mode'] === 'unassigned') {
+            $scopedAccountIds = SocialAccount::where('user_id', $user->id)
+                ->whereNull('project_id')
+                ->pluck('account_id')
+                ->map(fn ($id) => (string) $id)
+                ->toArray();
+        }
 
         $query = SocialPost::where('user_id', $user->id);
 
@@ -200,9 +287,18 @@ class SocialMediaController extends Controller
             ->orderBy('created_at', 'desc')
             ->get();
 
-        // Strict isolation: only return posts belonging to connected accounts, or user posts without specific account assignment
-        $posts = $posts->filter(function ($post) use ($connectedAccountIds) {
-            $postAccIds = array_filter(array_map('strval', $post->account_ids ?? []));
+        // Strict isolation + project scoping
+        $posts = $posts->filter(function ($post) use ($connectedAccountIds, $projectFilter, $scopedAccountIds) {
+            $postAccIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $post->account_ids ?? []), fn ($id) => $id !== ''));
+
+            if ($projectFilter['mode'] === 'project') {
+                return !empty($postAccIds) && !empty(array_intersect($postAccIds, $scopedAccountIds ?? []));
+            }
+
+            if ($projectFilter['mode'] === 'unassigned') {
+                return empty($postAccIds) || !empty(array_intersect($postAccIds, $scopedAccountIds ?? []));
+            }
+
             if (empty($postAccIds)) {
                 return true;
             }
@@ -227,26 +323,67 @@ class SocialMediaController extends Controller
             'platforms.*' => 'string|in:facebook,instagram,youtube,linkedin',
             'account_ids' => 'nullable|array',
             'account_ids.*' => 'nullable',
+            'project_id' => 'nullable|integer|exists:projects,id',
             'status' => 'nullable|string|in:draft,scheduled,published',
             'scheduled_at' => 'nullable|date',
         ]);
+
+        if (!empty($validated['project_id'])) {
+            $this->authorizedProject($validated['project_id']);
+        }
+
+        $accountIds = array_values(array_unique(array_filter(
+            array_map(fn ($id) => (string) $id, $validated['account_ids'] ?? []),
+            fn ($id) => $id !== ''
+        )));
+
+        if (!empty($accountIds)) {
+            $ownedIds = SocialAccount::where('user_id', $user->id)
+                ->whereIn('account_id', $accountIds)
+                ->pluck('account_id')
+                ->map(fn ($id) => (string) $id)
+                ->unique()
+                ->all();
+
+            if (count($ownedIds) < count($accountIds)) {
+                abort(403, 'غير مصرح لك باستخدام أحد الحسابات المحددة.');
+            }
+        } elseif (!empty($validated['project_id'])) {
+            $accountIds = SocialAccount::where('user_id', $user->id)
+                ->where('project_id', (int) $validated['project_id'])
+                ->whereIn('platform', $validated['platforms'])
+                ->pluck('account_id')
+                ->map(fn ($id) => (string) $id)
+                ->values()
+                ->toArray();
+        }
 
         $status = $validated['status'] ?? 'draft';
         $scheduledAt = !empty($validated['scheduled_at']) ? Carbon::parse($validated['scheduled_at']) : null;
         $publishedAt = null;
         $platformPostIds = [];
+        $errorMessage = null;
 
         // If user chose to publish immediately or scheduled time is already passed
         if ($status === 'published' || ($status === 'scheduled' && $scheduledAt && $scheduledAt->isPast())) {
-            $status = 'published';
-            $publishedAt = now();
-            $platformPostIds = $this->publishToConnectedPlatforms(
+            $pubResult = $this->executePublish(
                 $validated['platforms'],
-                $validated['account_ids'] ?? [],
+                $accountIds,
                 $validated['content'],
                 $validated['media_urls'] ?? [],
                 $user
             );
+
+            $platformPostIds = $pubResult['links'];
+            if ($pubResult['failed']) {
+                $status = 'failed';
+                $publishedAt = null;
+                $errorMessage = $pubResult['error_message'];
+            } else {
+                $status = 'published';
+                $publishedAt = now();
+                $errorMessage = null;
+            }
         }
 
         $post = SocialPost::create([
@@ -254,12 +391,12 @@ class SocialMediaController extends Controller
             'content' => $validated['content'],
             'media_urls' => $validated['media_urls'] ?? [],
             'platforms' => $validated['platforms'],
-            'account_ids' => $validated['account_ids'] ?? [],
+            'account_ids' => $accountIds,
             'status' => $status,
             'scheduled_at' => $scheduledAt,
             'published_at' => $publishedAt,
             'platform_post_ids' => $platformPostIds,
-            'error_message' => null,
+            'error_message' => $errorMessage,
             'metrics' => [
                 'likes' => 0,
                 'comments' => 0,
@@ -282,12 +419,13 @@ class SocialMediaController extends Controller
         $post = SocialPost::where('user_id', $user->id)->findOrFail($id);
 
         $validated = $request->validate([
-            'content' => 'nullable|string',
+            'content' => 'sometimes|required|string',
             'media_urls' => 'nullable|array',
             'media_urls.*' => 'nullable|string',
             'platforms' => 'nullable|array|min:1',
             'platforms.*' => 'string|in:facebook,instagram,youtube,linkedin',
             'account_ids' => 'nullable|array',
+            'account_ids.*' => 'nullable',
             'status' => 'nullable|string|in:draft,scheduled,published,failed',
             'scheduled_at' => 'nullable|date',
         ]);
@@ -298,25 +436,56 @@ class SocialMediaController extends Controller
             $updates['content'] = $validated['content'];
         }
         if (array_key_exists('media_urls', $validated)) {
-            $updates['media_urls'] = $validated['media_urls'];
+            $updates['media_urls'] = $validated['media_urls'] ?? [];
         }
         if (array_key_exists('platforms', $validated)) {
             $updates['platforms'] = $validated['platforms'];
         }
         if (array_key_exists('account_ids', $validated)) {
-            $updates['account_ids'] = $validated['account_ids'];
+            $normalizedAccountIds = array_values(array_unique(array_filter(
+                array_map(fn ($aid) => (string) $aid, $validated['account_ids'] ?? []),
+                fn ($aid) => $aid !== ''
+            )));
+            if (!empty($normalizedAccountIds)) {
+                $ownedIds = SocialAccount::where('user_id', $user->id)
+                    ->whereIn('account_id', $normalizedAccountIds)
+                    ->pluck('account_id')
+                    ->map(fn ($aid) => (string) $aid)
+                    ->unique()
+                    ->all();
+                if (count($ownedIds) < count($normalizedAccountIds)) {
+                    abort(403, 'غير مصرح لك باستخدام أحد الحسابات المحددة.');
+                }
+            }
+            $updates['account_ids'] = $normalizedAccountIds;
         }
+
+        $effectiveContent = $updates['content'] ?? $post->content;
+        $effectiveMedia = $updates['media_urls'] ?? ($post->media_urls ?? []);
+        $effectivePlatforms = $updates['platforms'] ?? ($post->platforms ?? []);
+        $effectiveAccountIds = $updates['account_ids'] ?? array_values(array_filter(array_map(fn ($aid) => (string) $aid, $post->account_ids ?? []), fn ($aid) => $aid !== ''));
+
         if (array_key_exists('status', $validated)) {
             $updates['status'] = $validated['status'];
             if ($validated['status'] === 'published' && !$post->published_at) {
-                $updates['published_at'] = now();
-                $updates['platform_post_ids'] = $this->publishToConnectedPlatforms(
-                    $post->platforms ?? [],
-                    $post->account_ids ?? [],
-                    $post->content,
-                    $post->media_urls ?? [],
+                $pubResult = $this->executePublish(
+                    $effectivePlatforms,
+                    $effectiveAccountIds,
+                    $effectiveContent,
+                    $effectiveMedia,
                     $user
                 );
+                $updates['platform_post_ids'] = $pubResult['links'];
+                if ($pubResult['failed']) {
+                    $updates['status'] = 'failed';
+                    $updates['published_at'] = null;
+                    $updates['error_message'] = $pubResult['error_message'];
+                } else {
+                    $updates['published_at'] = now();
+                    $updates['error_message'] = null;
+                }
+            } elseif (in_array($validated['status'], ['draft', 'scheduled'], true)) {
+                $updates['error_message'] = null;
             }
         }
         if (array_key_exists('scheduled_at', $validated)) {
@@ -338,18 +507,38 @@ class SocialMediaController extends Controller
         $user = $this->currentUser($request);
         $post = SocialPost::where('user_id', $user->id)->findOrFail($id);
 
-        $platformLinks = $this->publishToConnectedPlatforms(
+        $accountIds = array_values(array_filter(
+            array_map(fn ($aid) => (string) $aid, $post->account_ids ?? []),
+            fn ($aid) => $aid !== ''
+        ));
+
+        $pubResult = $this->executePublish(
             $post->platforms ?? [],
-            $post->account_ids ?? [],
+            $accountIds,
             $post->content,
             $post->media_urls ?? [],
             $user
         );
 
+        if ($pubResult['failed']) {
+            $post->update([
+                'status' => 'failed',
+                'platform_post_ids' => $pubResult['links'],
+                'error_message' => $pubResult['error_message'],
+            ]);
+
+            $this->broadcastChange($user->id, 'social_posts');
+
+            return response()->json([
+                'message' => $pubResult['error_message'],
+                'post' => $post,
+            ], 422);
+        }
+
         $post->update([
             'status' => 'published',
             'published_at' => now(),
-            'platform_post_ids' => $platformLinks,
+            'platform_post_ids' => $pubResult['links'],
             'error_message' => null,
         ]);
 
@@ -504,20 +693,29 @@ class SocialMediaController extends Controller
             'is_active' => 'nullable|boolean',
         ]);
 
+        $updateData = [];
+        foreach (['app_id', 'app_secret', 'api_key', 'access_token', 'page_or_channel_id', 'webhook_verify_token'] as $field) {
+            if (array_key_exists($field, $validated)) {
+                $updateData[$field] = $validated[$field];
+            }
+        }
+
+        $existing = SocialSetting::where('user_id', $user->id)
+            ->where('platform', $validated['platform'])
+            ->first();
+
+        if (array_key_exists('is_active', $validated)) {
+            $updateData['is_active'] = $validated['is_active'] ?? true;
+        } elseif (!$existing) {
+            $updateData['is_active'] = true;
+        }
+
         $setting = SocialSetting::updateOrCreate(
             [
                 'user_id' => $user->id,
                 'platform' => $validated['platform'],
             ],
-            [
-                'app_id' => $validated['app_id'] ?? null,
-                'app_secret' => $validated['app_secret'] ?? null,
-                'api_key' => $validated['api_key'] ?? null,
-                'access_token' => $validated['access_token'] ?? null,
-                'page_or_channel_id' => $validated['page_or_channel_id'] ?? null,
-                'webhook_verify_token' => $validated['webhook_verify_token'] ?? null,
-                'is_active' => $validated['is_active'] ?? true,
-            ]
+            $updateData
         );
 
         return response()->json([
@@ -527,137 +725,107 @@ class SocialMediaController extends Controller
     }
 
     /**
-     * Get available / detected pages and channels for a platform to let user connect with one click.
-     */
-    public function getAvailablePages(Request $request)
-    {
-        $user = $this->currentUser($request);
-        $platform = $request->query('platform', 'facebook');
-
-        // Check already connected account IDs for this user
-        $connectedIds = SocialAccount::where('user_id', $user->id)
-            ->where('platform', $platform)
-            ->pluck('account_id')
-            ->toArray();
-
-        $pages = [];
-        $slug = Str::slug($user->name, '_');
-
-        switch ($platform) {
-            case 'facebook':
-                $pages = [
-                    [
-                        'account_id' => 'fb_' . $user->id . '_page_1',
-                        'account_name' => $user->name . ' - الصفحة الرسمية',
-                        'account_username' => 'official_' . $slug,
-                        'avatar_url' => 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'صفحة أعمال / شركة',
-                        'followers_count' => 12450,
-                    ],
-                    [
-                        'account_id' => 'fb_' . $user->id . '_page_2',
-                        'account_name' => 'مجتمع ' . $user->name,
-                        'account_username' => 'community_' . $slug,
-                        'avatar_url' => 'https://images.unsplash.com/photo-1557683316-973673baf926?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'مجتمع وتقنية',
-                        'followers_count' => 3800,
-                    ],
-                ];
-                break;
-
-            case 'instagram':
-                $pages = [
-                    [
-                        'account_id' => 'ig_' . $user->id . '_biz_1',
-                        'account_name' => $user->name . ' (Business)',
-                        'account_username' => $slug . '_biz',
-                        'avatar_url' => 'https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'حساب أعمال إنستجرام',
-                        'followers_count' => 28900,
-                    ],
-                    [
-                        'account_id' => 'ig_' . $user->id . '_biz_2',
-                        'account_name' => 'متجر ' . $user->name,
-                        'account_username' => $slug . '_store',
-                        'avatar_url' => 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'تسوق وتجارة',
-                        'followers_count' => 5400,
-                    ],
-                ];
-                break;
-
-            case 'youtube':
-                $pages = [
-                    [
-                        'account_id' => 'yt_' . $user->id . '_chan_1',
-                        'account_name' => 'قناة ' . $user->name . ' الرسمية',
-                        'account_username' => '@' . Str::slug($user->name, ''),
-                        'avatar_url' => 'https://images.unsplash.com/photo-1611162616475-46b635cb6868?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'قناة تقنية وتعليمية',
-                        'followers_count' => 9500,
-                    ],
-                ];
-                break;
-
-            case 'linkedin':
-                $pages = [
-                    [
-                        'account_id' => 'li_' . $user->id . '_org_1',
-                        'account_name' => 'شركة ' . $user->name . ' للحلول الذكية',
-                        'account_username' => Str::slug($user->name, '-') . '-solutions',
-                        'avatar_url' => 'https://images.unsplash.com/photo-1560179707-f14e90ef3623?w=100&auto=format&fit=crop&q=60',
-                        'category' => 'صفحة منظمة / شركة',
-                        'followers_count' => 7200,
-                    ],
-                ];
-                break;
-        }
-
-        // Mark whether already connected
-        foreach ($pages as &$p) {
-            $p['is_connected'] = in_array($p['account_id'], $connectedIds);
-        }
-
-        return response()->json($pages);
-    }
-
-    /**
-     * Quick summary stats for the user's dashboard.
+     * Quick summary stats for the user's dashboard, with optional ?project_id={all|unassigned|<id>} and per-project breakdown.
      */
     public function getSummary(Request $request)
     {
         $user = $this->currentUser($request);
+        $projectFilter = $this->resolveProjectFilter($request->query('project_id'));
 
-        $totalAccounts = SocialAccount::where('user_id', $user->id)->count();
-        $totalPosts = SocialPost::where('user_id', $user->id)->count();
-        $publishedPosts = SocialPost::where('user_id', $user->id)->where('status', 'published')->count();
-        $scheduledPosts = SocialPost::where('user_id', $user->id)->where('status', 'scheduled')->count();
-        $draftPosts = SocialPost::where('user_id', $user->id)->where('status', 'draft')->count();
+        $allAccounts = SocialAccount::with('project:id,name,icon,accent_color')
+            ->where('user_id', $user->id)
+            ->get();
+
+        $allPosts = SocialPost::where('user_id', $user->id)->get();
+
+        // Build per-project breakdown (only projects with >= 1 linked channel, plus unassigned if >= 1 unassigned channel)
+        $groupedAccounts = $allAccounts->groupBy(fn ($acc) => $acc->project_id === null ? 'unassigned' : (string) $acc->project_id);
+        $byProject = [];
+
+        foreach ($groupedAccounts as $groupKey => $groupAccounts) {
+            $isUnassigned = $groupKey === 'unassigned';
+            $proj = $isUnassigned ? null : $groupAccounts->first()->project;
+            $projId = $isUnassigned ? null : (int) $groupKey;
+
+            $groupAccountIds = $groupAccounts->pluck('account_id')->map(fn ($id) => (string) $id)->all();
+
+            $groupPosts = $allPosts->filter(function ($post) use ($isUnassigned, $groupAccountIds) {
+                $postAccIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $post->account_ids ?? []), fn ($id) => $id !== ''));
+                if ($isUnassigned) {
+                    return empty($postAccIds) || !empty(array_intersect($postAccIds, $groupAccountIds));
+                }
+                return !empty($postAccIds) && !empty(array_intersect($postAccIds, $groupAccountIds));
+            })->unique('id')->values();
+
+            $byProject[] = [
+                'project_id' => $projId,
+                'project_name' => $proj?->name ?? 'غير مرتبط بمشروع',
+                'project_icon' => $proj?->icon ?? '🌐',
+                'accounts_count' => $groupAccounts->count(),
+                'total_followers' => (int) $groupAccounts->sum(fn ($a) => (int) ($a->followers_count ?? 0)),
+                'total_posts' => $groupPosts->count(),
+                'published_posts' => $groupPosts->where('status', 'published')->count(),
+                'scheduled_posts' => $groupPosts->where('status', 'scheduled')->count(),
+                'draft_posts' => $groupPosts->where('status', 'draft')->count(),
+            ];
+        }
+
+        // Top-level counts respecting ?project_id= when specified
+        if ($projectFilter['mode'] === 'project') {
+            $targetProjectId = $projectFilter['project']->id;
+            $scopedAccounts = $allAccounts->where('project_id', $targetProjectId)->values();
+            $scopedAccountIds = $scopedAccounts->pluck('account_id')->map(fn ($id) => (string) $id)->all();
+            $scopedPosts = $allPosts->filter(function ($post) use ($scopedAccountIds) {
+                $postAccIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $post->account_ids ?? []), fn ($id) => $id !== ''));
+                return !empty($postAccIds) && !empty(array_intersect($postAccIds, $scopedAccountIds));
+            })->unique('id')->values();
+        } elseif ($projectFilter['mode'] === 'unassigned') {
+            $scopedAccounts = $allAccounts->whereNull('project_id')->values();
+            $scopedAccountIds = $scopedAccounts->pluck('account_id')->map(fn ($id) => (string) $id)->all();
+            $scopedPosts = $allPosts->filter(function ($post) use ($scopedAccountIds) {
+                $postAccIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $post->account_ids ?? []), fn ($id) => $id !== ''));
+                return empty($postAccIds) || !empty(array_intersect($postAccIds, $scopedAccountIds));
+            })->unique('id')->values();
+        } else {
+            $scopedAccounts = $allAccounts;
+            $scopedPosts = $allPosts;
+        }
 
         return response()->json([
-            'total_accounts' => $totalAccounts,
-            'total_posts' => $totalPosts,
-            'published_posts' => $publishedPosts,
-            'scheduled_posts' => $scheduledPosts,
-            'draft_posts' => $draftPosts,
+            'total_accounts' => $scopedAccounts->count(),
+            'total_posts' => $scopedPosts->count(),
+            'published_posts' => $scopedPosts->where('status', 'published')->count(),
+            'scheduled_posts' => $scopedPosts->where('status', 'scheduled')->count(),
+            'draft_posts' => $scopedPosts->where('status', 'draft')->count(),
+            'failed_posts' => $scopedPosts->where('status', 'failed')->count(),
+            'by_project' => $byProject,
         ]);
     }
 
     /**
-     * Get comprehensive analytics and performance metrics for connected pages and channels.
+     * Get comprehensive analytics and performance metrics separated by project and by channel/page.
      */
     public function getAnalytics(Request $request)
     {
         $user = $this->currentUser($request);
+        $projectFilter = $this->resolveProjectFilter($request->query('project_id'));
+
         $this->purgeSamplePosts($user->id);
         $this->purgeOrphanPosts($user->id);
 
         $platformFilter = $request->query('platform', 'all'); // 'all', 'facebook', 'instagram', 'youtube', 'linkedin'
         $accountFilter  = $request->query('account_id');
 
-        // 1. Get connected accounts
-        $accountsQuery = SocialAccount::where('user_id', $user->id)
+        // 1. Get connected accounts scoped by project/platform/account
+        $accountsQuery = SocialAccount::with('project:id,name,icon,accent_color')
+            ->where('user_id', $user->id)
             ->whereIn('platform', $this->supportedPlatforms);
+
+        if ($projectFilter['mode'] === 'unassigned') {
+            $accountsQuery->whereNull('project_id');
+        } elseif ($projectFilter['mode'] === 'project') {
+            $accountsQuery->where('project_id', $projectFilter['project']->id);
+        }
 
         if ($platformFilter !== 'all') {
             $accountsQuery->where('platform', $platformFilter);
@@ -667,7 +835,6 @@ class SocialMediaController extends Controller
         }
 
         $accounts = $accountsQuery->get();
-        $connectedAccountIds = $accounts->pluck('account_id')->map('strval')->toArray();
 
         // Auto-sync accounts if they have no posts in DB or synced more than 10 mins ago
         foreach ($accounts as $acc) {
@@ -681,7 +848,12 @@ class SocialMediaController extends Controller
             }
         }
 
-        // 2. Fetch all published posts tied to connected accounts
+        // Refresh accounts snapshot after auto-sync updates followers_count & last_synced_at
+        $accounts = $accountsQuery->get();
+        $connectedAccountIds = $accounts->pluck('account_id')->map(fn ($id) => (string) $id)->toArray();
+        $activePlatforms = $accounts->pluck('platform')->unique()->values()->toArray();
+
+        // 2. Fetch all published posts tied to active accounts
         $postsQuery = SocialPost::where('user_id', $user->id)
             ->where('status', 'published');
 
@@ -692,29 +864,29 @@ class SocialMediaController extends Controller
             $postsQuery->whereJsonContains('account_ids', $accountFilter);
         }
 
-        $allPosts = $postsQuery->orderBy('published_at', 'desc')->get()->filter(function ($p) use ($connectedAccountIds) {
-            $accIds = array_map('strval', $p->account_ids ?? []);
-            if (empty($accIds)) return false;
+        $hasSpecificAccountFilter = $accountFilter && $accountFilter !== 'all';
+        $allPosts = $postsQuery->orderBy('published_at', 'desc')->get()->filter(function ($p) use ($connectedAccountIds, $activePlatforms, $hasSpecificAccountFilter, $projectFilter) {
+            $accIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $p->account_ids ?? []), fn ($id) => $id !== ''));
+            if (empty($accIds)) {
+                if ($hasSpecificAccountFilter || $projectFilter['mode'] === 'project') {
+                    return false;
+                }
+                return !empty(array_intersect($p->platforms ?? [], $activePlatforms));
+            }
             return !empty(array_intersect($accIds, $connectedAccountIds));
-        })->values();
+        })->unique('id')->values();
 
-        // 3. Compute per-page breakdown
+        // 3. Compute per-page breakdown (strictly isolated per channel)
         $pagesAnalytics = [];
-        $totalInteractionsOverall = 0;
-        $totalLikesOverall = 0;
-        $totalCommentsOverall = 0;
-        $totalSharesOverall = 0;
-        $totalViewsOverall = 0;
         $totalFollowersOverall = 0;
 
         foreach ($accounts as $account) {
             $pagePosts = $allPosts->filter(function ($p) use ($account) {
-                $accountIds = $p->account_ids ?? [];
-                if (!empty($accountIds) && in_array((string)$account->account_id, array_map('strval', $accountIds))) {
-                    return true;
+                $accountIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $p->account_ids ?? []), fn ($id) => $id !== ''));
+                if (!empty($accountIds)) {
+                    return in_array((string)$account->account_id, $accountIds, true);
                 }
-                $platforms = $p->platforms ?? [];
-                return in_array($account->platform, $platforms);
+                return in_array($account->platform, $p->platforms ?? [], true);
             });
 
             $likes = 0;
@@ -759,6 +931,10 @@ class SocialMediaController extends Controller
 
             $pagesAnalytics[] = [
                 'id' => $account->id,
+                'project_id' => $account->project_id,
+                'project_name' => $account->project?->name ?? 'غير مرتبط بمشروع',
+                'project_icon' => $account->project?->icon ?? '🌐',
+                'project_accent_color' => $account->project?->accent_color ?? null,
                 'platform' => $account->platform,
                 'account_id' => $account->account_id,
                 'account_name' => $account->account_name,
@@ -782,13 +958,77 @@ class SocialMediaController extends Controller
                 'posts' => $pagePosts->values(),
             ];
 
-            $totalInteractionsOverall += $totalPageInteractions;
-            $totalLikesOverall += $likes;
-            $totalCommentsOverall += $comments;
-            $totalSharesOverall += $shares;
-            $totalViewsOverall += $views;
             $totalFollowersOverall += $followers;
         }
+
+        // 4. Compute separated per-project breakdown (deduplicating multi-account posts within the same project)
+        $projectsAnalytics = [];
+        $groupedAccounts = $accounts->groupBy(fn ($acc) => $acc->project_id === null ? 'unassigned' : (string) $acc->project_id);
+
+        foreach ($groupedAccounts as $groupKey => $groupAccounts) {
+            $isUnassigned = $groupKey === 'unassigned';
+            $proj = $isUnassigned ? null : $groupAccounts->first()->project;
+            $projId = $isUnassigned ? null : (int) $groupKey;
+
+            $projAccIds = $groupAccounts->pluck('account_id')->map(fn ($id) => (string) $id)->all();
+            $projPlatforms = $groupAccounts->pluck('platform')->unique()->values()->all();
+
+            $projPosts = $allPosts->filter(function ($p) use ($isUnassigned, $projAccIds, $projPlatforms) {
+                $postAccIds = array_values(array_filter(array_map(fn ($id) => (string) $id, $p->account_ids ?? []), fn ($id) => $id !== ''));
+                if ($isUnassigned && empty($postAccIds)) {
+                    return !empty(array_intersect($p->platforms ?? [], $projPlatforms));
+                }
+                return !empty($postAccIds) && !empty(array_intersect($postAccIds, $projAccIds));
+            })->unique('id')->values();
+
+            $projLikes = 0;
+            $projComments = 0;
+            $projShares = 0;
+            $projViews = 0;
+            foreach ($projPosts as $p) {
+                $m = $p->metrics ?? [];
+                $projLikes += (int)($m['likes'] ?? 0);
+                $projComments += (int)($m['comments'] ?? 0);
+                $projShares += (int)($m['shares'] ?? 0);
+                $projViews += (int)($m['views'] ?? $m['impressions'] ?? 0);
+            }
+
+            $projPages = collect($pagesAnalytics)->filter(fn ($pa) => $pa['project_id'] === $projId);
+            $projAvgEng = $projPages->count() > 0 ? round($projPages->avg('engagement_rate'), 2) : 0;
+            $projLastSync = $projPages->pluck('last_synced_at')->filter()->sortDesc()->first();
+
+            $projectsAnalytics[] = [
+                'project_id' => $projId,
+                'project_name' => $proj?->name ?? 'غير مرتبط بمشروع',
+                'project_icon' => $proj?->icon ?? '🌐',
+                'project_accent_color' => $proj?->accent_color ?? null,
+                'channels_count' => $groupAccounts->count(),
+                'platforms' => $projPlatforms,
+                'total_followers' => (int) $groupAccounts->sum(fn ($a) => (int) ($a->followers_count ?? 0)),
+                'posts_count' => $projPosts->count(),
+                'total_likes' => $projLikes,
+                'total_comments' => $projComments,
+                'total_shares' => $projShares,
+                'total_views' => $projViews,
+                'total_interactions' => $projLikes + $projComments + $projShares,
+                'average_engagement_rate' => $projAvgEng,
+                'last_synced_at' => $projLastSync,
+            ];
+        }
+
+        // 5. Compute deduplicated summary across active scope
+        $totalLikesOverall = 0;
+        $totalCommentsOverall = 0;
+        $totalSharesOverall = 0;
+        $totalViewsOverall = 0;
+        foreach ($allPosts as $p) {
+            $m = $p->metrics ?? [];
+            $totalLikesOverall += (int)($m['likes'] ?? 0);
+            $totalCommentsOverall += (int)($m['comments'] ?? 0);
+            $totalSharesOverall += (int)($m['shares'] ?? 0);
+            $totalViewsOverall += (int)($m['views'] ?? $m['impressions'] ?? 0);
+        }
+        $totalInteractionsOverall = $totalLikesOverall + $totalCommentsOverall + $totalSharesOverall;
 
         $avgEngagementRate = count($pagesAnalytics) > 0
             ? round(collect($pagesAnalytics)->avg('engagement_rate'), 2)
@@ -810,6 +1050,7 @@ class SocialMediaController extends Controller
                 'total_impressions' => $totalViewsOverall,
                 'last_synced_at' => $latestSync,
             ],
+            'projects' => $projectsAnalytics,
             'pages' => $pagesAnalytics,
             'posts' => $allPosts,
         ]);
@@ -821,6 +1062,8 @@ class SocialMediaController extends Controller
     public function syncExternalPosts(Request $request)
     {
         $user = $this->currentUser($request);
+        $projectFilter = $this->resolveProjectFilter($request->input('project_id', $request->query('project_id')));
+
         $this->purgeSamplePosts($user->id);
         $this->purgeOrphanPosts($user->id);
 
@@ -828,6 +1071,12 @@ class SocialMediaController extends Controller
         $accountIdFilter = $request->input('account_id', $request->query('account_id', 'all'));
 
         $accountsQuery = SocialAccount::where('user_id', $user->id);
+        if ($projectFilter['mode'] === 'unassigned') {
+            $accountsQuery->whereNull('project_id');
+        } elseif ($projectFilter['mode'] === 'project') {
+            $accountsQuery->where('project_id', $projectFilter['project']->id);
+        }
+
         if ($platformFilter && $platformFilter !== 'all' && in_array($platformFilter, $this->supportedPlatforms)) {
             $accountsQuery->where('platform', $platformFilter);
         } else {
@@ -856,18 +1105,19 @@ class SocialMediaController extends Controller
             ? "تم تحديث الإحصائيات ومزامنة {$syncedCount} منشور من المنصة بنجاح 📊"
             : 'تم تحديث إحصائيات الحسابات المربوطة وفحص المنصة بنجاح ✅';
 
-        $freshAccounts = SocialAccount::where('user_id', $user->id)
+        $freshAccounts = SocialAccount::with('project:id,name,icon,accent_color')
+            ->where('user_id', $user->id)
             ->orderBy('created_at', 'desc')
             ->get();
 
-        $connectedAccountIds = $freshAccounts->pluck('account_id')->map('strval')->toArray();
+        $connectedAccountIds = $freshAccounts->pluck('account_id')->map(fn ($id) => (string) $id)->toArray();
         $freshPosts = SocialPost::where('user_id', $user->id)
             ->orderBy('scheduled_at', 'desc')
             ->orderBy('published_at', 'desc')
             ->orderBy('created_at', 'desc')
             ->get()
             ->filter(function ($post) use ($connectedAccountIds) {
-                $postAccIds = array_filter(array_map('strval', $post->account_ids ?? []));
+                $postAccIds = array_filter(array_map(fn ($id) => (string) $id, $post->account_ids ?? []));
                 return empty($postAccIds) || !empty(array_intersect($postAccIds, $connectedAccountIds));
             })
             ->values();
@@ -887,7 +1137,28 @@ class SocialMediaController extends Controller
     // ==========================================
 
     /**
-     * Automatically mark scheduled posts as published if scheduled_at has arrived.
+     * Resolve ?project_id={all|unassigned|<id>} filter and verify project access when numeric.
+     */
+    protected function resolveProjectFilter($projectIdParam): array
+    {
+        if ($projectIdParam === null || $projectIdParam === '' || $projectIdParam === 'all') {
+            return ['mode' => 'all', 'project' => null];
+        }
+
+        if ($projectIdParam === 'unassigned') {
+            return ['mode' => 'unassigned', 'project' => null];
+        }
+
+        if (!is_numeric($projectIdParam) || (int) $projectIdParam <= 0) {
+            abort(422, 'معرّف المشروع غير صالح.');
+        }
+
+        $project = $this->authorizedProject((int) $projectIdParam);
+        return ['mode' => 'project', 'project' => $project];
+    }
+
+    /**
+     * Automatically publish scheduled posts if scheduled_at has arrived.
      */
     protected function processDueScheduledPosts(int $userId): void
     {
@@ -897,15 +1168,48 @@ class SocialMediaController extends Controller
             ->where('scheduled_at', '<=', now())
             ->get();
 
+        if ($duePosts->isEmpty()) {
+            return;
+        }
+
+        $user = User::find($userId);
+
         foreach ($duePosts as $post) {
             $postLinks = $post->platform_post_ids;
             if (empty($postLinks) || !is_array($postLinks)) {
-                $postLinks = $this->generatePlatformPostLinks($post->platforms ?? []);
+                if ($user) {
+                    $accountIds = array_values(array_filter(
+                        array_map(fn ($aid) => (string) $aid, $post->account_ids ?? []),
+                        fn ($aid) => $aid !== ''
+                    ));
+                    $pubResult = $this->executePublish(
+                        $post->platforms ?? [],
+                        $accountIds,
+                        $post->content,
+                        $post->media_urls ?? [],
+                        $user
+                    );
+
+                    if ($pubResult['failed']) {
+                        $post->update([
+                            'status' => 'failed',
+                            'platform_post_ids' => $pubResult['links'],
+                            'error_message' => $pubResult['error_message'],
+                        ]);
+                        continue;
+                    }
+
+                    $postLinks = $pubResult['links'];
+                } else {
+                    $postLinks = $this->generatePlatformPostLinks($post->platforms ?? []);
+                }
             }
+
             $post->update([
                 'status' => 'published',
                 'published_at' => $post->scheduled_at ?? now(),
                 'platform_post_ids' => $postLinks,
+                'error_message' => null,
             ]);
         }
     }
@@ -956,127 +1260,203 @@ class SocialMediaController extends Controller
      */
     protected function publishToConnectedPlatforms(array $platforms, array $accountIds, string $content, array $mediaUrls, $user): array
     {
+        return $this->executePublish($platforms, $accountIds, $content, $mediaUrls, $user)['links'];
+    }
+
+    /**
+     * Publish post across all matched accounts on connected platforms and track real API failures vs successes.
+     */
+    protected function executePublish(array $platforms, array $accountIds, string $content, array $mediaUrls, $user): array
+    {
         $links = [];
+        $errors = [];
+        $realSuccesses = 0;
+
+        $normalizedAccountIds = array_values(array_filter(
+            array_map(fn ($aid) => (string) $aid, $accountIds),
+            fn ($aid) => $aid !== ''
+        ));
+
         $accounts = SocialAccount::where('user_id', $user->id)
             ->whereIn('platform', $platforms)
             ->get();
 
+        $resolveLocalMediaPath = function (string $url): ?string {
+            $parsedPath = parse_url($url, PHP_URL_PATH);
+            if (!is_string($parsedPath) || $parsedPath === '') {
+                return null;
+            }
+            $normalizedPath = '/' . ltrim($parsedPath, '/');
+            if (!str_starts_with($normalizedPath, '/storage/social_media/')) {
+                return null;
+            }
+            $fileName = basename($normalizedPath);
+            if ($fileName === '' || $fileName === '.' || $fileName === '..') {
+                return null;
+            }
+            $localPath = storage_path('app/public/social_media/' . $fileName);
+            return file_exists($localPath) ? $localPath : null;
+        };
+
         foreach ($platforms as $platform) {
-            $matchingAccount = $accounts->first(function ($a) use ($platform, $accountIds) {
-                if ($a->platform !== $platform) return false;
-                return empty($accountIds) || in_array((string)$a->account_id, array_map('strval', $accountIds));
-            });
-
-            // If Facebook with real page token, publish to Graph API
-            if ($platform === 'facebook' && $matchingAccount && $matchingAccount->access_token && !str_starts_with($matchingAccount->access_token, 'demo_token_')) {
-                try {
-                    $pageId = $matchingAccount->account_id;
-                    $token = $matchingAccount->access_token;
-
-                    $videoUrl = collect($mediaUrls)->first(function ($u) {
-                        return preg_match('/\.(mp4|mov|webm|mkv|avi)(\?.*)?$/i', $u);
-                    });
-
-                    if ($videoUrl) {
-                        $videoFileName = basename(parse_url($videoUrl, PHP_URL_PATH));
-                        $localVideoPath = storage_path('app/public/social_media/' . $videoFileName);
-
-                        // If local video file exists on disk, attach it directly via multipart
-                        if (file_exists($localVideoPath)) {
-                            $res = Http::timeout(180)
-                                ->attach('source', file_get_contents($localVideoPath), $videoFileName)
-                                ->post("https://graph.facebook.com/v21.0/{$pageId}/videos", [
-                                    'access_token' => $token,
-                                    'description' => $content,
-                                ]);
-                        } else {
-                            $res = Http::timeout(180)
-                                ->asForm()
-                                ->post("https://graph.facebook.com/v21.0/{$pageId}/videos", [
-                                    'access_token' => $token,
-                                    'file_url' => $videoUrl,
-                                    'description' => $content,
-                                ]);
-                        }
-
-                        if ($res->ok() && $res->json('id')) {
-                            $vidId = $res->json('id');
-                            $links['facebook'] = [
-                                'id' => (string)$vidId,
-                                'url' => "https://facebook.com/reel/{$vidId}",
-                            ];
-                            continue;
-                        } else {
-                            Log::warning("FB video publish error: " . $res->body());
-                        }
-                    }
-
-                    $photoUrl = collect($mediaUrls)->first(function ($u) {
-                        return preg_match('/\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i', $u);
-                    });
-
-                    if ($photoUrl) {
-                        $photoFileName = basename(parse_url($photoUrl, PHP_URL_PATH));
-                        $localPhotoPath = storage_path('app/public/social_media/' . $photoFileName);
-
-                        if (file_exists($localPhotoPath)) {
-                            $res = Http::timeout(60)
-                                ->attach('source', file_get_contents($localPhotoPath), $photoFileName)
-                                ->post("https://graph.facebook.com/v21.0/{$pageId}/photos", [
-                                    'access_token' => $token,
-                                    'caption' => $content,
-                                ]);
-                        } else {
-                            $res = Http::timeout(60)
-                                ->asForm()
-                                ->post("https://graph.facebook.com/v21.0/{$pageId}/photos", [
-                                    'access_token' => $token,
-                                    'url' => $photoUrl,
-                                    'caption' => $content,
-                                ]);
-                        }
-
-                        if ($res->ok()) {
-                            $photoId = $res->json('id');
-                            $postId = $res->json('post_id') ?? "{$pageId}_{$photoId}";
-                            $links['facebook'] = [
-                                'id' => (string)$postId,
-                                'url' => "https://facebook.com/{$postId}",
-                            ];
-                            continue;
-                        } else {
-                            Log::warning("FB photo publish error: " . $res->body());
-                        }
-                    }
-
-                    // Feed post (text) - ONLY IF no video or photo was requested!
-                    if (empty($videoUrl) && empty($photoUrl)) {
-                        $res = Http::asForm()->post("https://graph.facebook.com/v21.0/{$pageId}/feed", [
-                            'access_token' => $token,
-                            'message' => $content,
-                        ]);
-                        if ($res->ok() && $res->json('id')) {
-                            $postId = $res->json('id');
-                            $links['facebook'] = [
-                                'id' => (string)$postId,
-                                'url' => "https://facebook.com/{$postId}",
-                            ];
-                            continue;
-                        }
-                    }
-                } catch (\Throwable $e) {
-                    Log::warning("Real FB post failed: " . $e->getMessage());
+            $matchingAccounts = $accounts->filter(function ($a) use ($platform, $normalizedAccountIds) {
+                if ($a->platform !== $platform) {
+                    return false;
                 }
+                return empty($normalizedAccountIds) || in_array((string) $a->account_id, $normalizedAccountIds, true);
+            })->values();
+
+            if ($platform === 'facebook' && $matchingAccounts->isNotEmpty()) {
+                $fbFallbackUsed = false;
+
+                foreach ($matchingAccounts as $matchingAccount) {
+                    if ($matchingAccount->access_token && !str_starts_with($matchingAccount->access_token, 'demo_token_')) {
+                        $publishedForAccount = false;
+                        $accountError = null;
+
+                        try {
+                            $pageId = $matchingAccount->account_id;
+                            $token = $matchingAccount->access_token;
+
+                            $videoUrl = collect($mediaUrls)->first(function ($u) {
+                                return is_string($u) && preg_match('/\.(mp4|mov|webm|mkv|avi)(\?.*)?$/i', $u);
+                            });
+
+                            if ($videoUrl) {
+                                $localVideoPath = $resolveLocalMediaPath($videoUrl);
+                                if ($localVideoPath) {
+                                    $res = Http::timeout(180)
+                                        ->attach('source', file_get_contents($localVideoPath), basename($localVideoPath))
+                                        ->post("https://graph.facebook.com/v21.0/{$pageId}/videos", [
+                                            'access_token' => $token,
+                                            'description' => $content,
+                                        ]);
+                                } else {
+                                    $res = Http::timeout(180)
+                                        ->asForm()
+                                        ->post("https://graph.facebook.com/v21.0/{$pageId}/videos", [
+                                            'access_token' => $token,
+                                            'file_url' => $videoUrl,
+                                            'description' => $content,
+                                        ]);
+                                }
+
+                                if ($res->ok() && $res->json('id')) {
+                                    $vidId = (string) $res->json('id');
+                                    $entry = ['id' => $vidId, 'url' => "https://facebook.com/reel/{$vidId}"];
+                                    if (!isset($links['facebook'])) {
+                                        $links['facebook'] = $entry;
+                                    }
+                                    if ($matchingAccounts->count() > 1) {
+                                        $links['facebook_accounts'][(string) $pageId] = $entry;
+                                    }
+                                    $realSuccesses++;
+                                    $publishedForAccount = true;
+                                } else {
+                                    $accountError = $res->json('error.message') ?? ('HTTP ' . $res->status());
+                                    Log::warning("FB video publish error: " . $res->body());
+                                }
+                            }
+
+                            if (!$publishedForAccount && empty($videoUrl)) {
+                                $photoUrl = collect($mediaUrls)->first(function ($u) {
+                                    return is_string($u) && preg_match('/\.(jpg|jpeg|png|gif|webp)(\?.*)?$/i', $u);
+                                });
+
+                                if ($photoUrl) {
+                                    $localPhotoPath = $resolveLocalMediaPath($photoUrl);
+                                    if ($localPhotoPath) {
+                                        $res = Http::timeout(60)
+                                            ->attach('source', file_get_contents($localPhotoPath), basename($localPhotoPath))
+                                            ->post("https://graph.facebook.com/v21.0/{$pageId}/photos", [
+                                                'access_token' => $token,
+                                                'caption' => $content,
+                                            ]);
+                                    } else {
+                                        $res = Http::timeout(60)
+                                            ->asForm()
+                                            ->post("https://graph.facebook.com/v21.0/{$pageId}/photos", [
+                                                'access_token' => $token,
+                                                'url' => $photoUrl,
+                                                'caption' => $content,
+                                            ]);
+                                    }
+
+                                    if ($res->ok() && ($res->json('id') || $res->json('post_id'))) {
+                                        $photoId = $res->json('id');
+                                        $postId = (string) ($res->json('post_id') ?? "{$pageId}_{$photoId}");
+                                        $entry = ['id' => $postId, 'url' => "https://facebook.com/{$postId}"];
+                                        if (!isset($links['facebook'])) {
+                                            $links['facebook'] = $entry;
+                                        }
+                                        if ($matchingAccounts->count() > 1) {
+                                            $links['facebook_accounts'][(string) $pageId] = $entry;
+                                        }
+                                        $realSuccesses++;
+                                        $publishedForAccount = true;
+                                    } else {
+                                        $accountError = $res->json('error.message') ?? ('HTTP ' . $res->status());
+                                        Log::warning("FB photo publish error: " . $res->body());
+                                    }
+                                } else {
+                                    $res = Http::asForm()->post("https://graph.facebook.com/v21.0/{$pageId}/feed", [
+                                        'access_token' => $token,
+                                        'message' => $content,
+                                    ]);
+                                    if ($res->ok() && $res->json('id')) {
+                                        $postId = (string) $res->json('id');
+                                        $entry = ['id' => $postId, 'url' => "https://facebook.com/{$postId}"];
+                                        if (!isset($links['facebook'])) {
+                                            $links['facebook'] = $entry;
+                                        }
+                                        if ($matchingAccounts->count() > 1) {
+                                            $links['facebook_accounts'][(string) $pageId] = $entry;
+                                        }
+                                        $realSuccesses++;
+                                        $publishedForAccount = true;
+                                    } else {
+                                        $accountError = $res->json('error.message') ?? ('HTTP ' . $res->status());
+                                        Log::warning("FB feed publish error: " . $res->body());
+                                    }
+                                }
+                            }
+                        } catch (\Throwable $e) {
+                            $accountError = $e->getMessage();
+                            Log::warning("Real FB post failed: " . $e->getMessage());
+                        }
+
+                        if (!$publishedForAccount) {
+                            $errors[] = "فشل النشر على {$matchingAccount->account_name}: " . ($accountError ?: 'خطأ غير معروف من فيسبوك');
+                        }
+                    } elseif (!$fbFallbackUsed && !isset($links['facebook'])) {
+                        $fallback = $this->generatePlatformPostLinks(['facebook']);
+                        if (isset($fallback['facebook'])) {
+                            $links['facebook'] = $fallback['facebook'];
+                            $fbFallbackUsed = true;
+                        }
+                    }
+                }
+
+                continue;
             }
 
-            // Fallback generated link
+            // Fallback generated link for unconnected/demo accounts or platforms without direct publish API
             $fallback = $this->generatePlatformPostLinks([$platform]);
             if (isset($fallback[$platform])) {
                 $links[$platform] = $fallback[$platform];
             }
         }
 
-        return $links;
+        $failed = !empty($errors) && $realSuccesses === 0;
+        $errorMessage = !empty($errors) ? implode(' | ', $errors) : null;
+
+        return [
+            'links' => $links,
+            'errors' => $errors,
+            'real_successes' => $realSuccesses,
+            'failed' => $failed,
+            'error_message' => $errorMessage,
+        ];
     }
 
     /**
@@ -1124,7 +1504,7 @@ class SocialMediaController extends Controller
         try {
             $connectedAccountIds = SocialAccount::where('user_id', $userId)
                 ->pluck('account_id')
-                ->map('strval')
+                ->map(fn ($id) => (string) $id)
                 ->toArray();
 
             $posts = SocialPost::where('user_id', $userId)
@@ -2383,6 +2763,9 @@ class SocialMediaController extends Controller
             }
             $count++;
         }
+
+        // Refresh user posts after upserts so newly imported posts are included in engagement recalculation
+        $userPosts = SocialPost::where('user_id', $user->id)->get();
 
         // Recalculate engagement_rate on any existing published posts for this account using latest followers_count
         $followers = max(0, (int)$account->followers_count);

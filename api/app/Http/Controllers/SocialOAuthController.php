@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\SocialAccount;
 use App\Models\SocialSetting;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -50,22 +51,12 @@ class SocialOAuthController extends Controller
         // Build callback URL
         $callbackUrl = url("/api/social/oauth/{$platform}/callback");
 
-        // Preserve existing refresh token in connected accounts before overwriting webhook_verify_token with OAuth state
-        if (!empty($setting->webhook_verify_token) && str_starts_with($setting->webhook_verify_token, 'rt:')) {
-            $existingRefreshToken = substr($setting->webhook_verify_token, 3);
-            $existingAccounts = SocialAccount::where('user_id', $user->id)->where('platform', $platform)->get();
-            foreach ($existingAccounts as $acc) {
-                $meta = is_array($acc->metadata) ? $acc->metadata : [];
-                $meta['refresh_token'] = $existingRefreshToken;
-                $acc->update(['metadata' => $meta]);
-            }
-        }
-
-        // Generate state token
+        // Generate state token and store in cache so webhook_verify_token (used for rt: refresh tokens) is never clobbered
         $stateToken = Str::random(40);
-        $setting->update([
-            'webhook_verify_token' => $stateToken,
-        ]);
+        Cache::put("social_oauth_state:{$stateToken}", [
+            'user_id' => $user->id,
+            'platform' => $platform,
+        ], now()->addMinutes(15));
 
         $redirectUrl = $this->buildOAuthUrl($platform, $appId, $callbackUrl, $stateToken);
 
@@ -88,13 +79,29 @@ class SocialOAuthController extends Controller
         $error = $request->query('error') ?? $request->query('error_description');
 
         if ($error || !$code) {
-            return $this->renderCallbackPage(false, $platform, $error ?: 'تم إلغاء عملية تسجيل الدخول أو رفض الإذن');
+            return $this->renderCallbackPage(false, $platform, is_string($error) && $error !== '' ? $error : 'تم إلغاء عملية تسجيل الدخول أو رفض الإذن');
         }
 
-        // Match state token to identify the user
-        $setting = SocialSetting::where('platform', $platform)
-            ->where('webhook_verify_token', $state)
-            ->first();
+        if (!is_string($state) || trim($state) === '') {
+            return $this->renderCallbackPage(false, $platform, 'انتهت صلاحية جلسة تسجيل الدخول أو الرمز غير صحيح');
+        }
+
+        // Match state token from cache first, with legacy webhook_verify_token fallback (rejecting rt: refresh tokens)
+        $setting = null;
+        $cachedState = Cache::pull("social_oauth_state:{$state}");
+        if (is_array($cachedState) && ($cachedState['platform'] ?? null) === $platform && !empty($cachedState['user_id'])) {
+            $setting = SocialSetting::where('user_id', $cachedState['user_id'])
+                ->where('platform', $platform)
+                ->first();
+        }
+        if (!$setting && !str_starts_with($state, 'rt:')) {
+            $setting = SocialSetting::where('platform', $platform)
+                ->where('webhook_verify_token', $state)
+                ->first();
+            if ($setting) {
+                $setting->update(['webhook_verify_token' => null]);
+            }
+        }
 
         if (!$setting) {
             return $this->renderCallbackPage(false, $platform, 'انتهت صلاحية جلسة تسجيل الدخول أو الرمز غير صحيح');
@@ -135,9 +142,14 @@ class SocialOAuthController extends Controller
         }
 
         if ($accessToken) {
+            $existingWebhookToken = $setting->webhook_verify_token;
+            $newWebhookToken = $refreshToken
+                ? ('rt:' . $refreshToken)
+                : (($existingWebhookToken && str_starts_with($existingWebhookToken, 'rt:')) ? $existingWebhookToken : null);
+
             $setting->update([
                 'access_token' => $accessToken,
-                'webhook_verify_token' => $refreshToken ? ('rt:' . $refreshToken) : null,
+                'webhook_verify_token' => $newWebhookToken,
                 'is_active' => true,
             ]);
 
@@ -145,6 +157,7 @@ class SocialOAuthController extends Controller
             $isMeta = in_array($platform, ['facebook', 'instagram'], true);
             $pageTokens = [];
             if ($isMeta) {
+                Cache::forget("social_oauth_ig_logged_out:{$setting->user_id}");
                 $pageTokens = $this->fetchPageTokenMap($accessToken);
 
                 // Keep shared Meta user token in sync across facebook & instagram settings
@@ -215,8 +228,8 @@ class SocialOAuthController extends Controller
         $hasToken    = !empty($setting->access_token ?? null);
         $hasAppCreds = !empty($setting->app_id ?? null) && !empty($setting->app_secret ?? null);
 
-        // If checking Instagram and no direct token, check Facebook token (shared Meta credentials)
-        if (!$hasToken && $platform === 'instagram') {
+        // If checking Instagram and no direct token, check Facebook token (shared Meta credentials) unless explicitly logged out of Instagram
+        if (!$hasToken && $platform === 'instagram' && !Cache::get("social_oauth_ig_logged_out:{$user->id}")) {
             $fbSetting = SocialSetting::where('user_id', $user->id)
                 ->where('platform', 'facebook')
                 ->first();
@@ -254,6 +267,10 @@ class SocialOAuthController extends Controller
             ]
         );
 
+        if (in_array($platform, ['facebook', 'instagram'], true)) {
+            Cache::forget("social_oauth_ig_logged_out:{$user->id}");
+        }
+
         return response()->json([
             'message' => 'تم تسجيل الدخول بنجاح!',
             'platform' => $platform,
@@ -273,10 +290,27 @@ class SocialOAuthController extends Controller
             ->where('platform', $platform)
             ->first();
 
+        $previousToken = $setting?->access_token;
+
         if ($setting) {
             $setting->update([
                 'access_token' => null,
             ]);
+        }
+
+        if (in_array($platform, ['facebook', 'instagram'], true)) {
+            $otherPlatform = $platform === 'facebook' ? 'instagram' : 'facebook';
+            $otherSetting = SocialSetting::where('user_id', $user->id)
+                ->where('platform', $otherPlatform)
+                ->first();
+
+            if ($otherSetting && $previousToken && $otherSetting->access_token === $previousToken) {
+                $otherSetting->update(['access_token' => null]);
+            }
+
+            if ($platform === 'instagram') {
+                Cache::put("social_oauth_ig_logged_out:{$user->id}", true, now()->addDays(30));
+            }
         }
 
         return response()->json([
@@ -303,8 +337,8 @@ class SocialOAuthController extends Controller
 
         $accessToken = $setting->access_token ?? null;
 
-        // If checking Instagram and no direct Instagram token exists, fall back to Facebook token
-        if (!$accessToken && $platform === 'instagram') {
+        // If checking Instagram and no direct Instagram token exists, fall back to Facebook token unless explicitly logged out
+        if (!$accessToken && $platform === 'instagram' && !Cache::get("social_oauth_ig_logged_out:{$user->id}")) {
             $fbSetting = SocialSetting::where('user_id', $user->id)
                 ->where('platform', 'facebook')
                 ->first();
@@ -887,12 +921,13 @@ class SocialOAuthController extends Controller
                 }
 
                 $orgs[] = [
-                    'account_id'       => (string)($org['id'] ?? ''),
-                    'account_name'     => $org['localizedName'] ?? '',
-                    'account_username' => $org['vanityName'] ?? '',
-                    'avatar_url'       => $logoUrl,
-                    'category'         => 'صفحة شركة / منظمة',
-                    'followers_count'  => 0,
+                    'account_id'        => (string)($org['id'] ?? ''),
+                    'account_name'      => $org['localizedName'] ?? '',
+                    'account_username'  => $org['vanityName'] ?? '',
+                    'avatar_url'        => $logoUrl,
+                    'category'          => 'صفحة شركة / منظمة',
+                    'followers_count'   => 0,
+                    'page_access_token' => $accessToken,
                 ];
             }
         }
@@ -968,7 +1003,12 @@ class SocialOAuthController extends Controller
             'success'  => $success,
             'platform' => $platform,
             'error'    => $errorMessage,
-        ], JSON_UNESCAPED_UNICODE);
+        ], JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+
+        $statusClass = e($this->getStatusClass($success));
+        $statusIcon = e($this->getStatusIcon($success));
+        $statusTitle = e($this->getStatusTitle($success, $platform));
+        $statusMessage = e($this->getStatusMessage($success, $errorMessage));
 
         $html = <<<HTML
 <!DOCTYPE html>
@@ -987,9 +1027,9 @@ class SocialOAuthController extends Controller
 </head>
 <body>
     <div class="card">
-        <div class="{$this->getStatusClass($success)}">{$this->getStatusIcon($success)}</div>
-        <h2>{$this->getStatusTitle($success, $platform)}</h2>
-        <p>{$this->getStatusMessage($success, $errorMessage)}</p>
+        <div class="{$statusClass}">{$statusIcon}</div>
+        <h2>{$statusTitle}</h2>
+        <p>{$statusMessage}</p>
         <div style="margin-top: 1.5rem;">
             <a href="/#social" style="display: inline-block; background: #6366f1; color: white; padding: 0.6rem 1.5rem; border-radius: 12px; font-weight: bold; text-decoration: none; font-size: 0.85rem;">
                 العودة إلى لوحة التحكم

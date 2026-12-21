@@ -66,6 +66,7 @@ export const store = reactive({
   socialAccounts: [],
   socialPosts: [],
   socialLastSyncedAt: null,
+  activeSocialProjectFilter: 'all', // 'all' | 'unassigned' | number
   socialAnalytics: {
     summary: {
       total_pages: 0,
@@ -80,6 +81,7 @@ export const store = reactive({
       total_impressions: 0,
       last_synced_at: null,
     },
+    projects: [],
     pages: [],
     posts: [],
   },
@@ -95,6 +97,8 @@ export const store = reactive({
     published_posts: 0,
     scheduled_posts: 0,
     draft_posts: 0,
+    failed_posts: 0,
+    by_project: [],
   },
   // Navigation and UI States
   activeProjectId: null,
@@ -237,8 +241,10 @@ export const store = reactive({
         await this.loadIdeas()
         await this.loadChallenges()
         await this.loadSocialAccounts()
+        await this.migrateLegacyProjectSocialMeta()
         await this.loadSocialPosts()
         await this.loadSocialSettings()
+        await this.loadSocialSummary()
         this.startRealtimeSync()
         this._startReminderEngine()
       } else {
@@ -286,6 +292,26 @@ export const store = reactive({
     this.dailyTasks = []
     this.socialAccounts = []
     this.socialPosts = []
+    this.socialLastSyncedAt = null
+    this.activeSocialProjectFilter = 'all'
+    this.socialAnalytics = {
+      summary: {
+        total_pages: 0,
+        total_posts: 0,
+        total_followers: 0,
+        total_likes: 0,
+        total_comments: 0,
+        total_shares: 0,
+        total_interactions: 0,
+        average_engagement_rate: 0,
+        total_reach: 0,
+        total_impressions: 0,
+        last_synced_at: null,
+      },
+      projects: [],
+      pages: [],
+      posts: [],
+    }
     this.socialSettings = {
       facebook: { app_id: '', app_secret: '', access_token: '', page_or_channel_id: '', webhook_verify_token: '', is_active: false },
       instagram: { app_id: '', app_secret: '', access_token: '', page_or_channel_id: '', webhook_verify_token: '', is_active: false },
@@ -298,6 +324,8 @@ export const store = reactive({
       published_posts: 0,
       scheduled_posts: 0,
       draft_posts: 0,
+      failed_posts: 0,
+      by_project: [],
     }
     this.activeDocumentFolderId = null
     this.notifications = []
@@ -3082,9 +3110,11 @@ export const store = reactive({
         break
       case 'social_accounts':
         this.loadSocialAccounts(true)
+        this.loadSocialSummary()
         break
       case 'social_posts':
         this.loadSocialPosts(true)
+        this.loadSocialSummary()
         break
       default:
         console.log(`[Pusher] نوع غير معروف: ${type}`)
@@ -4372,23 +4402,61 @@ export const store = reactive({
     }
   },
 
-  async loadSocialAccounts(isSilent = false) {
-    if (!this.token) return
-    if (this._socialAccountsPending > 0) return
+  _normalizeSocialSetting(platform, raw = {}) {
+    const base = {
+      ...(this.socialSettings?.[platform] || {}),
+      ...(raw || {}),
+    }
+    const normalized = {
+      ...base,
+      app_id: base.app_id ?? '',
+      app_secret: base.app_secret ?? '',
+      access_token: base.access_token ?? '',
+      page_or_channel_id: base.page_or_channel_id ?? '',
+      is_active: Boolean(base.is_active),
+    }
+    if (platform === 'youtube' || 'api_key' in base) {
+      normalized.api_key = base.api_key ?? ''
+    }
+    if (platform === 'facebook' || platform === 'instagram' || 'webhook_verify_token' in base) {
+      normalized.webhook_verify_token = base.webhook_verify_token ?? ''
+    }
+    return normalized
+  },
+
+  async loadSocialAccounts(isSilent = false, projectId = null) {
+    if (!this.token) return []
+    const hasProjectScope = projectId !== null && projectId !== undefined && projectId !== '' && projectId !== 'all'
+    if (!hasProjectScope && this._socialAccountsPending > 0) return this.socialAccounts
     try {
-      const res = await fetch(`${this.apiBase}/social/accounts`, {
+      const params = new URLSearchParams()
+      if (hasProjectScope) {
+        params.append('project_id', String(projectId))
+      }
+      const queryStr = params.toString() ? `?${params.toString()}` : ''
+      const res = await fetch(`${this.apiBase}/social/accounts${queryStr}`, {
         headers: this.getAuthHeaders()
       })
       if (res.ok) {
         const data = await res.json()
         if (Array.isArray(data)) {
-          this.socialAccounts = data
-          this.saveSocialAccountsLocal()
+          if (!hasProjectScope) {
+            this.socialAccounts = data
+            this.saveSocialAccountsLocal()
+          }
+          return data
         }
+      } else if (!isSilent) {
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر تحميل حسابات السوشيال ميديا')
       }
     } catch (e) {
-      if (!isSilent) console.error('فشل تحميل حسابات السوشيال ميديا', e)
+      if (!isSilent) {
+        console.error('فشل تحميل حسابات السوشيال ميديا', e)
+        this.toastError('تعذر الاتصال بالخادم أثناء تحميل الحسابات')
+      }
     }
+    return []
   },
 
   async connectSocialAccount(accountData) {
@@ -4401,26 +4469,258 @@ export const store = reactive({
       })
       if (res.ok) {
         const saved = await res.json()
-        const idx = this.socialAccounts.findIndex(a => a.id === saved.id || (a.platform === saved.platform && a.account_id === saved.account_id))
+        const nextAccounts = [...(this.socialAccounts || [])]
+        const idx = nextAccounts.findIndex(a => a.id === saved.id || (a.platform === saved.platform && a.account_id === saved.account_id))
         if (idx !== -1) {
-          this.socialAccounts[idx] = saved
+          nextAccounts[idx] = saved
         } else {
-          this.socialAccounts.unshift(saved)
+          nextAccounts.unshift(saved)
         }
+        this.socialAccounts = nextAccounts
         this.saveSocialAccountsLocal()
         this.addNotification('ربط حساب', `تم ربط حساب ${saved.account_name} بنجاح.`)
+        await this.loadSocialSummary()
         return saved
+      } else {
+        const err = await res.json().catch(() => ({}))
+        const firstErr = err.errors ? Object.values(err.errors).flat()[0] : null
+        this.toastError(firstErr || err.message || 'تعذر ربط الحساب، يرجى المحاولة مجدداً')
+        return null
       }
     } catch (e) {
       console.error('فشل ربط الحساب', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء ربط الحساب')
+      return null
     } finally {
       this._socialAccountsPending = Math.max(0, this._socialAccountsPending - 1)
     }
   },
 
+  async assignSocialAccountToProject(socialAccountDbId, projectId) {
+    const targetProjectId = (projectId !== null && projectId !== undefined && projectId !== '' && projectId !== 'unassigned')
+      ? Number(projectId)
+      : null
+    const normalizedProjectId = (targetProjectId !== null && Number.isFinite(targetProjectId) && targetProjectId > 0)
+      ? targetProjectId
+      : null
+
+    const prevAccounts = (this.socialAccounts || []).map(a => ({ ...a }))
+    const idx = (this.socialAccounts || []).findIndex(a => Number(a.id) === Number(socialAccountDbId))
+    const matchedProj = normalizedProjectId !== null
+      ? (this.projects || []).find(p => Number(p.id) === normalizedProjectId)
+      : null
+
+    if (idx !== -1) {
+      const next = [...this.socialAccounts]
+      next[idx] = {
+        ...next[idx],
+        project_id: normalizedProjectId,
+        project: matchedProj
+          ? {
+              id: matchedProj.id,
+              name: matchedProj.name,
+              icon: matchedProj.icon || null,
+              accent_color: matchedProj.accentColor || matchedProj.accent_color || null,
+            }
+          : null,
+      }
+      this.socialAccounts = next
+      this.saveSocialAccountsLocal()
+    }
+
+    this._socialAccountsPending++
+    try {
+      const res = await fetch(`${this.apiBase}/social/accounts/${socialAccountDbId}`, {
+        method: 'PUT',
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ project_id: normalizedProjectId })
+      })
+      if (res.ok) {
+        const updated = await res.json()
+        const freshIdx = (this.socialAccounts || []).findIndex(a => Number(a.id) === Number(socialAccountDbId))
+        if (freshIdx !== -1) {
+          const next = [...this.socialAccounts]
+          next[freshIdx] = updated
+          this.socialAccounts = next
+          this.saveSocialAccountsLocal()
+        }
+        if (normalizedProjectId !== null) {
+          const projName = updated?.project?.name || matchedProj?.name
+          this.toastSuccess(projName ? `تم ربط القناة بمشروع "${projName}" بنجاح` : 'تم ربط القناة بالمشروع بنجاح')
+        } else {
+          this.toastSuccess('تم إلغاء ربط القناة بالمشروع بنجاح')
+        }
+        await this.loadSocialSummary()
+        await this.loadSocialAnalytics()
+        return updated
+      } else {
+        this.socialAccounts = prevAccounts
+        this.saveSocialAccountsLocal()
+        const err = await res.json().catch(() => ({}))
+        const firstErr = err.errors ? Object.values(err.errors).flat()[0] : null
+        this.toastError(firstErr || err.message || 'تعذر تحديث ربط القناة بالمشروع')
+        return null
+      }
+    } catch (e) {
+      this.socialAccounts = prevAccounts
+      this.saveSocialAccountsLocal()
+      console.error('فشل ربط القناة بالمشروع', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء تحديث ربط القناة')
+      return null
+    } finally {
+      this._socialAccountsPending = Math.max(0, this._socialAccountsPending - 1)
+    }
+  },
+
+  getProjectSocialAccounts(projectId) {
+    if (projectId === 'unassigned') {
+      return (this.socialAccounts || []).filter(a => a.project_id === null || a.project_id === undefined)
+    }
+    if (projectId === null || projectId === undefined || projectId === '') {
+      return []
+    }
+    const targetId = Number(projectId)
+    return (this.socialAccounts || []).filter(
+      a => a.project_id !== null && a.project_id !== undefined && Number(a.project_id) === targetId
+    )
+  },
+
+  getProjectSocialStats(projectId) {
+    const projectAccounts = this.getProjectSocialAccounts(projectId)
+    const summaryRow = (this.socialSummary?.by_project || []).find(
+      bp => bp && bp.project_id !== null && bp.project_id !== undefined && Number(bp.project_id) === Number(projectId)
+    )
+
+    if (projectAccounts.length === 0 && (this.socialAccounts || []).length === 0 && summaryRow) {
+      return {
+        channelsCount: Number(summaryRow.accounts_count || 0),
+        totalFollowers: Number(summaryRow.total_followers || 0),
+        totalPosts: Number(summaryRow.total_posts || 0),
+        scheduledPosts: Number(summaryRow.scheduled_posts || 0),
+        publishedPosts: Number(summaryRow.published_posts || 0),
+        draftPosts: Number(summaryRow.draft_posts || 0),
+        totalInteractions: Number(summaryRow.total_interactions || 0),
+      }
+    }
+
+    const channelsCount = projectAccounts.length
+    const totalFollowers = projectAccounts.reduce((sum, a) => sum + Number(a.followers_count || 0), 0)
+    const projectAccountIds = new Set(projectAccounts.map(a => String(a.account_id)))
+
+    if (channelsCount === 0) {
+      return {
+        channelsCount: 0,
+        totalFollowers: 0,
+        totalPosts: 0,
+        scheduledPosts: 0,
+        publishedPosts: 0,
+        draftPosts: 0,
+        totalInteractions: 0,
+      }
+    }
+
+    if ((this.socialPosts || []).length === 0 && summaryRow) {
+      return {
+        channelsCount,
+        totalFollowers,
+        totalPosts: Number(summaryRow.total_posts || 0),
+        scheduledPosts: Number(summaryRow.scheduled_posts || 0),
+        publishedPosts: Number(summaryRow.published_posts || 0),
+        draftPosts: Number(summaryRow.draft_posts || 0),
+        totalInteractions: Number(summaryRow.total_interactions || 0),
+      }
+    }
+
+    const dedupedPosts = []
+    const seenPostIds = new Set()
+    for (const post of (this.socialPosts || [])) {
+      if (!post) continue
+      const postAccIds = Array.isArray(post.account_ids) ? post.account_ids.map(String) : []
+      const matchesAccount = postAccIds.some(aid => projectAccountIds.has(aid))
+      const matchesPostProject = postAccIds.length === 0 && post.project_id != null && Number(post.project_id) === Number(projectId)
+      if (!matchesAccount && !matchesPostProject) continue
+
+      const key = post.id !== undefined && post.id !== null ? String(post.id) : null
+      if (key) {
+        if (seenPostIds.has(key)) continue
+        seenPostIds.add(key)
+      }
+      dedupedPosts.push(post)
+    }
+
+    let scheduledPosts = 0
+    let publishedPosts = 0
+    let draftPosts = 0
+    let totalInteractions = 0
+
+    for (const post of dedupedPosts) {
+      if (post.status === 'scheduled') scheduledPosts++
+      else if (post.status === 'published') publishedPosts++
+      else if (post.status === 'draft') draftPosts++
+
+      const m = post.metrics || {}
+      totalInteractions += Number(m.likes || 0) + Number(m.comments || 0) + Number(m.shares || 0)
+    }
+
+    return {
+      channelsCount,
+      totalFollowers,
+      totalPosts: dedupedPosts.length,
+      scheduledPosts,
+      publishedPosts,
+      draftPosts,
+      totalInteractions,
+    }
+  },
+
+  async migrateLegacyProjectSocialMeta() {
+    if (typeof localStorage === 'undefined') return
+    const keys = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith('mymind_proj_meta_')) {
+        keys.push(k)
+      }
+    }
+
+    for (const key of keys) {
+      const rawId = key.slice('mymind_proj_meta_'.length)
+      const projectId = Number(rawId)
+      if (!Number.isFinite(projectId) || projectId <= 0) continue
+
+      let meta
+      try {
+        meta = JSON.parse(localStorage.getItem(key) || '{}')
+      } catch (e) {
+        continue
+      }
+
+      if (!meta || typeof meta !== 'object' || !Object.prototype.hasOwnProperty.call(meta, 'socialAccountIds')) {
+        continue
+      }
+
+      const legacyIds = Array.isArray(meta.socialAccountIds) ? meta.socialAccountIds : []
+      if (legacyIds.length > 0 && (this.projects || []).some(p => Number(p.id) === projectId)) {
+        for (const accId of legacyIds) {
+          const acc = (this.socialAccounts || []).find(a => Number(a.id) === Number(accId))
+          if (acc && (acc.project_id === null || acc.project_id === undefined)) {
+            await this.assignSocialAccountToProject(acc.id, projectId)
+          }
+        }
+      }
+
+      delete meta.socialAccountIds
+      try {
+        localStorage.setItem(key, JSON.stringify(meta))
+      } catch (e) {
+        console.error('فشل تنظيف بيانات ربط السوشيال القديمة للمشروع', e)
+      }
+    }
+  },
+
   async disconnectSocialAccount(id) {
-    const prevAccounts = [...this.socialAccounts]
-    const prevPosts = [...this.socialPosts]
+    const prevAccounts = [...(this.socialAccounts || [])]
+    const prevPosts = [...(this.socialPosts || [])]
     const targetAccount = this.socialAccounts.find(a => a.id === id)
     const targetAccountId = targetAccount ? String(targetAccount.account_id) : null
 
@@ -4448,10 +4748,15 @@ export const store = reactive({
         this.socialPosts = prevPosts
         this.saveSocialAccountsLocal()
         this.saveSocialPostsLocal()
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر فصل الحساب، يرجى المحاولة لاحقاً')
+        return false
       } else {
         this.addNotification('فصل حساب', 'تم فصل الحساب وحذف منشوراته بنجاح.')
-        this.loadSocialPosts()
-        this.loadSocialAnalytics()
+        await this.loadSocialPosts()
+        await this.loadSocialAnalytics()
+        await this.loadSocialSummary()
+        return true
       }
     } catch (e) {
       this.socialAccounts = prevAccounts
@@ -4459,6 +4764,8 @@ export const store = reactive({
       this.saveSocialAccountsLocal()
       this.saveSocialPostsLocal()
       console.error('فشل فصل الحساب', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء فصل الحساب')
+      return false
     } finally {
       this._socialAccountsPending = Math.max(0, this._socialAccountsPending - 1)
     }
@@ -4467,7 +4774,7 @@ export const store = reactive({
   async loadAvailablePages(platform = 'facebook') {
     if (!this.token) return { needs_login: true, pages: [] }
     try {
-      const res = await fetch(`${this.apiBase}/social/available-pages?platform=${platform}`, {
+      const res = await fetch(`${this.apiBase}/social/available-pages?platform=${encodeURIComponent(platform)}`, {
         headers: this.getAuthHeaders()
       })
       if (res.ok) {
@@ -4476,11 +4783,19 @@ export const store = reactive({
           return { needs_login: false, pages: data }
         }
         return data
+      } else {
+        const err = await res.json().catch(() => ({}))
+        if (res.status === 401) {
+          return { needs_login: true, pages: [], message: err.message }
+        }
+        this.toastError(err.message || 'تعذر جلب الصفحات المتاحة من المنصة')
+        return null
       }
     } catch (e) {
       console.error('فشل جلب الصفحات المتاحة', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء جلب الصفحات المتاحة')
+      return null
     }
-    return { needs_login: true, pages: [] }
   },
 
   async getSocialOAuthRedirectUrl(platform = 'facebook') {
@@ -4547,48 +4862,97 @@ export const store = reactive({
   },
 
   async loadSocialPosts(isSilent = false, filters = {}) {
-    if (!this.token) return
-    if (this._socialPostsPending > 0) return
+    if (!this.token) return []
+    const safeFilters = filters && typeof filters === 'object' ? filters : {}
+    const hasStatus = Boolean(safeFilters.status && safeFilters.status !== 'all')
+    const hasPlatform = Boolean(safeFilters.platform && safeFilters.platform !== 'all')
+    const hasAccount = Boolean(safeFilters.account_id && safeFilters.account_id !== 'all')
+    const hasProject = safeFilters.project_id !== null && safeFilters.project_id !== undefined && safeFilters.project_id !== '' && safeFilters.project_id !== 'all'
+    const hasSearch = Boolean(safeFilters.search && String(safeFilters.search).trim())
+    const isNarrowed = hasStatus || hasPlatform || hasAccount || hasProject || hasSearch
+
+    if (!isNarrowed && this._socialPostsPending > 0) return this.socialPosts
     try {
       const params = new URLSearchParams()
-      if (filters.status && filters.status !== 'all') params.append('status', filters.status)
-      if (filters.platform && filters.platform !== 'all') params.append('platform', filters.platform)
-      if (filters.account_id && filters.account_id !== 'all') params.append('account_id', filters.account_id)
-      if (filters.search) params.append('search', filters.search)
+      if (hasStatus) params.append('status', safeFilters.status)
+      if (hasPlatform) params.append('platform', safeFilters.platform)
+      if (hasAccount) params.append('account_id', safeFilters.account_id)
+      if (hasProject) params.append('project_id', String(safeFilters.project_id))
+      if (hasSearch) params.append('search', String(safeFilters.search))
 
       const url = `${this.apiBase}/social/posts${params.toString() ? '?' + params.toString() : ''}`
       const res = await fetch(url, { headers: this.getAuthHeaders() })
       if (res.ok) {
         const data = await res.json()
         if (Array.isArray(data)) {
-          this.socialPosts = data
-          this.saveSocialPostsLocal()
+          if (!isNarrowed) {
+            this.socialPosts = data
+            this.saveSocialPostsLocal()
+          }
+          return data
         }
+      } else if (!isSilent) {
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر تحميل منشورات السوشيال ميديا')
       }
     } catch (e) {
-      if (!isSilent) console.error('فشل تحميل منشورات السوشيال ميديا', e)
+      if (!isSilent) {
+        console.error('فشل تحميل منشورات السوشيال ميديا', e)
+        this.toastError('تعذر الاتصال بالخادم أثناء تحميل المنشورات')
+      }
     }
+    return []
   },
 
-  async loadSocialAnalytics(platform = 'all', accountId = null) {
+  async loadSocialAnalytics(platform = 'all', accountId = null, projectId = null) {
     if (!this.token) return null
+    let effPlatform = platform || 'all'
+    let effAccountId = accountId
+    let effProjectId = projectId
+    if (typeof platform === 'object' && platform !== null) {
+      effPlatform = platform.platform || 'all'
+      effAccountId = platform.accountId ?? platform.account_id ?? null
+      effProjectId = platform.projectId ?? platform.project_id ?? null
+    }
+
     try {
       const params = new URLSearchParams()
-      if (platform && platform !== 'all') params.append('platform', platform)
-      if (accountId && accountId !== 'all') params.append('account_id', accountId)
+      if (effPlatform && effPlatform !== 'all') params.append('platform', effPlatform)
+      if (effAccountId && effAccountId !== 'all') params.append('account_id', effAccountId)
+      if (effProjectId !== null && effProjectId !== undefined && effProjectId !== '' && effProjectId !== 'all') {
+        params.append('project_id', String(effProjectId))
+      }
 
       const url = `${this.apiBase}/social/analytics${params.toString() ? '?' + params.toString() : ''}`
       const res = await fetch(url, { headers: this.getAuthHeaders() })
       if (res.ok) {
         const data = await res.json()
-        this.socialAnalytics = data
-        if (data?.summary?.last_synced_at) {
-          this.socialLastSyncedAt = data.summary.last_synced_at
+        const normalizedAnalytics = {
+          summary: data?.summary || {
+            total_pages: 0,
+            total_posts: 0,
+            total_followers: 0,
+            total_likes: 0,
+            total_comments: 0,
+            total_shares: 0,
+            total_interactions: 0,
+            average_engagement_rate: 0,
+            total_reach: 0,
+            total_impressions: 0,
+            last_synced_at: null,
+          },
+          projects: Array.isArray(data?.projects) ? data.projects : [],
+          pages: Array.isArray(data?.pages) ? data.pages : [],
+          posts: Array.isArray(data?.posts) ? data.posts : [],
         }
-        if (Array.isArray(data.pages) && data.pages.length > 0 && Array.isArray(this.socialAccounts)) {
+        this.socialAnalytics = normalizedAnalytics
+        if (normalizedAnalytics.summary?.last_synced_at) {
+          this.socialLastSyncedAt = normalizedAnalytics.summary.last_synced_at
+        }
+        if (normalizedAnalytics.pages.length > 0 && Array.isArray(this.socialAccounts)) {
           let accountsUpdated = false
           this.socialAccounts = this.socialAccounts.map(acc => {
-            const matchedPage = data.pages.find(
+            const matchedPage = normalizedAnalytics.pages.find(
               pg => String(pg.account_id) === String(acc.account_id) && pg.platform === acc.platform
             )
             if (matchedPage && Number(matchedPage.followers_count) !== Number(acc.followers_count)) {
@@ -4601,10 +4965,10 @@ export const store = reactive({
             this.saveSocialAccountsLocal()
           }
         }
-        if (Array.isArray(data.posts) && data.posts.length > 0) {
+        if (normalizedAnalytics.posts.length > 0) {
           // Merge updated analytics metrics into socialPosts without wiping scheduled/draft/other-platform posts
           const existingMap = new Map((this.socialPosts || []).map(p => [String(p.id), p]))
-          for (const analyzedPost of data.posts) {
+          for (const analyzedPost of normalizedAnalytics.posts) {
             const key = String(analyzedPost.id)
             if (existingMap.has(key)) {
               existingMap.set(key, {
@@ -4619,13 +4983,14 @@ export const store = reactive({
           this.socialPosts = Array.from(existingMap.values())
           this.saveSocialPostsLocal()
         }
-        if ((!platform || platform === 'all') && (!accountId || accountId === 'all')) {
-          this.loadSocialPosts(true)
-        }
-        return data
+        return normalizedAnalytics
+      } else {
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر تحميل تحليلات السوشيال ميديا')
       }
     } catch (e) {
       console.error('فشل تحميل تحليلات السوشيال ميديا', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء تحميل التحليلات')
     }
     return null
   },
@@ -4633,37 +4998,47 @@ export const store = reactive({
   async syncSocialPosts(options = {}) {
     if (!this.token) return false
     const platform = typeof options === 'string' ? options : (options?.platform || 'all')
-    const accountId = typeof options === 'object' && options !== null ? (options.accountId || 'all') : 'all'
+    const accountId = typeof options === 'object' && options !== null ? (options.accountId || options.account_id || 'all') : 'all'
+    const projectId = typeof options === 'object' && options !== null ? (options.projectId ?? options.project_id ?? null) : null
     const silentToast = typeof options === 'object' && options !== null ? Boolean(options.silentToast) : false
+    const hasProjectScope = projectId !== null && projectId !== undefined && projectId !== '' && projectId !== 'all'
+    const isUnscoped = (!platform || platform === 'all') && (!accountId || accountId === 'all') && !hasProjectScope
 
     try {
       const params = new URLSearchParams()
       if (platform && platform !== 'all') params.append('platform', platform)
       if (accountId && accountId !== 'all') params.append('account_id', accountId)
+      if (hasProjectScope) params.append('project_id', String(projectId))
       const queryStr = params.toString() ? `?${params.toString()}` : ''
+
+      const bodyPayload = {
+        platform: platform || 'all',
+        account_id: accountId || 'all',
+      }
+      if (hasProjectScope) {
+        bodyPayload.project_id = projectId
+      }
 
       const res = await fetch(`${this.apiBase}/social/sync-posts${queryStr}`, {
         method: 'POST',
         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          platform: platform || 'all',
-          account_id: accountId || 'all'
-        })
+        body: JSON.stringify(bodyPayload)
       })
       if (res.ok) {
         const result = await res.json()
         this.socialLastSyncedAt = result.last_synced_at || new Date().toISOString()
-        if (Array.isArray(result.accounts)) {
+        if (isUnscoped && Array.isArray(result.accounts)) {
           this.socialAccounts = result.accounts
           this.saveSocialAccountsLocal()
         }
-        if (Array.isArray(result.posts)) {
+        if (isUnscoped && Array.isArray(result.posts)) {
           this.socialPosts = result.posts
           this.saveSocialPostsLocal()
         }
         await this.loadSocialAccounts(true)
         await this.loadSocialPosts(true)
-        await this.loadSocialAnalytics(platform || 'all', accountId !== 'all' ? accountId : null)
+        await this.loadSocialSummary()
+        await this.loadSocialAnalytics(platform || 'all', accountId !== 'all' ? accountId : null, hasProjectScope ? projectId : null)
         if (result.message) {
           this.addNotification('تحديث إحصائيات السوشيال ميديا', result.message)
           if (!silentToast && typeof this.toastSuccess === 'function') {
@@ -4671,6 +5046,12 @@ export const store = reactive({
           }
         }
         return result || true
+      } else {
+        const err = await res.json().catch(() => ({}))
+        if (!silentToast && typeof this.toastError === 'function') {
+          this.toastError(err.message || 'تعذر مزامنة المنشورات والإحصائيات من المنصة')
+        }
+        return false
       }
     } catch (e) {
       console.error('فشل مزامنة المنشورات الخارجية', e)
@@ -4695,6 +5076,10 @@ export const store = reactive({
 
       if (this.token) {
         xhr.setRequestHeader('Authorization', `Bearer ${this.token}`)
+      }
+      const socketId = getSocketId()
+      if (socketId) {
+        xhr.setRequestHeader('X-Socket-ID', socketId)
       }
       xhr.setRequestHeader('Accept', 'application/json')
 
@@ -4748,7 +5133,7 @@ export const store = reactive({
       created_at: new Date().toISOString(),
     }
 
-    this.socialPosts = [tempPost, ...this.socialPosts]
+    this.socialPosts = [tempPost, ...(this.socialPosts || [])]
     this.saveSocialPostsLocal()
     this._socialPostsPending++
 
@@ -4760,27 +5145,52 @@ export const store = reactive({
       })
       if (res.ok) {
         const saved = await res.json()
-        const idx = this.socialPosts.findIndex(p => p.id === tempId)
+        const nextPosts = [...this.socialPosts]
+        const idx = nextPosts.findIndex(p => p.id === tempId)
         if (idx !== -1) {
-          this.socialPosts[idx] = saved
+          nextPosts[idx] = saved
+        } else {
+          nextPosts.unshift(saved)
         }
+        this.socialPosts = nextPosts
         this.saveSocialPostsLocal()
+
+        if (saved?.status === 'failed') {
+          this.toastError(saved.error_message || 'فشل نشر المنشور على المنصة')
+          await this.loadSocialSummary()
+          return saved
+        }
+
         const actionText = saved.status === 'published' ? 'تم نشر المنشور' : (saved.status === 'scheduled' ? 'تمت جدولة المنشور' : 'تم حفظ المسودة')
         this.addNotification('إدارة السوشيال ميديا', actionText)
+        await this.loadSocialSummary()
         return saved
+      } else {
+        this.socialPosts = (this.socialPosts || []).filter(p => p.id !== tempId)
+        this.saveSocialPostsLocal()
+        const err = await res.json().catch(() => ({}))
+        const firstErr = err.errors ? Object.values(err.errors).flat()[0] : null
+        this.toastError(firstErr || err.message || 'تعذر إنشاء المنشور، يرجى المحاولة مجدداً')
+        return null
       }
     } catch (e) {
+      this.socialPosts = (this.socialPosts || []).filter(p => p.id !== tempId)
+      this.saveSocialPostsLocal()
       console.error('فشل إنشاء المنشور', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء إنشاء المنشور')
+      return null
     } finally {
       this._socialPostsPending = Math.max(0, this._socialPostsPending - 1)
     }
-    return tempPost
   },
 
   async updateSocialPost(id, postData) {
-    const idx = this.socialPosts.findIndex(p => p.id === id)
+    const prevPosts = (this.socialPosts || []).map(p => ({ ...p }))
+    const idx = (this.socialPosts || []).findIndex(p => p.id === id)
     if (idx !== -1) {
-      this.socialPosts[idx] = { ...this.socialPosts[idx], ...postData }
+      const next = [...this.socialPosts]
+      next[idx] = { ...next[idx], ...postData }
+      this.socialPosts = next
       this.saveSocialPostsLocal()
     }
     this._socialPostsPending++
@@ -4793,25 +5203,44 @@ export const store = reactive({
       })
       if (res.ok) {
         const updated = await res.json()
-        const freshIdx = this.socialPosts.findIndex(p => p.id === id)
+        const freshIdx = (this.socialPosts || []).findIndex(p => p.id === id)
         if (freshIdx !== -1) {
-          this.socialPosts[freshIdx] = updated
+          const next = [...this.socialPosts]
+          next[freshIdx] = updated
+          this.socialPosts = next
           this.saveSocialPostsLocal()
         }
+        if (updated?.status === 'failed') {
+          this.toastError(updated.error_message || 'فشل نشر المنشور على المنصة')
+        }
+        await this.loadSocialSummary()
         return updated
+      } else {
+        this.socialPosts = prevPosts
+        this.saveSocialPostsLocal()
+        const err = await res.json().catch(() => ({}))
+        const firstErr = err.errors ? Object.values(err.errors).flat()[0] : null
+        this.toastError(firstErr || err.message || 'تعذر تحديث المنشور')
+        return null
       }
     } catch (e) {
+      this.socialPosts = prevPosts
+      this.saveSocialPostsLocal()
       console.error('فشل تحديث المنشور', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء تحديث المنشور')
+      return null
     } finally {
       this._socialPostsPending = Math.max(0, this._socialPostsPending - 1)
     }
   },
 
   async publishSocialPostNow(id) {
-    const idx = this.socialPosts.findIndex(p => p.id === id)
+    const prevPosts = (this.socialPosts || []).map(p => ({ ...p }))
+    const idx = (this.socialPosts || []).findIndex(p => p.id === id)
     if (idx !== -1) {
-      this.socialPosts[idx].status = 'published'
-      this.socialPosts[idx].published_at = new Date().toISOString()
+      const next = [...this.socialPosts]
+      next[idx] = { ...next[idx], status: 'published', published_at: new Date().toISOString() }
+      this.socialPosts = next
       this.saveSocialPostsLocal()
     }
     this._socialPostsPending++
@@ -4821,25 +5250,55 @@ export const store = reactive({
         method: 'POST',
         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' })
       })
+      const resp = await res.json().catch(() => ({}))
       if (res.ok) {
-        const resp = await res.json()
-        const freshIdx = this.socialPosts.findIndex(p => p.id === id)
-        if (freshIdx !== -1 && resp.post) {
-          this.socialPosts[freshIdx] = resp.post
+        const savedPost = resp?.post || resp
+        const freshIdx = (this.socialPosts || []).findIndex(p => p.id === id)
+        if (freshIdx !== -1 && savedPost && typeof savedPost === 'object' && savedPost.id) {
+          const next = [...this.socialPosts]
+          next[freshIdx] = savedPost
+          this.socialPosts = next
           this.saveSocialPostsLocal()
         }
+        if (savedPost?.status === 'failed') {
+          this.toastError(savedPost.error_message || resp?.message || 'فشل نشر المنشور على المنصة')
+          await this.loadSocialSummary()
+          return savedPost
+        }
         this.addNotification('نشر ناجح', 'تم نشر المنشور فوراً بنجاح!')
-        return resp.post
+        await this.loadSocialSummary()
+        return savedPost
+      } else {
+        if (resp?.post && typeof resp.post === 'object') {
+          const freshIdx = (this.socialPosts || []).findIndex(p => p.id === id)
+          if (freshIdx !== -1) {
+            const next = [...this.socialPosts]
+            next[freshIdx] = resp.post
+            this.socialPosts = next
+            this.saveSocialPostsLocal()
+          }
+          this.toastError(resp.post.error_message || resp.message || 'فشل نشر المنشور على المنصة')
+          await this.loadSocialSummary()
+          return resp.post
+        }
+        this.socialPosts = prevPosts
+        this.saveSocialPostsLocal()
+        this.toastError(resp?.message || 'تعذر نشر المنشور على المنصة')
+        return null
       }
     } catch (e) {
+      this.socialPosts = prevPosts
+      this.saveSocialPostsLocal()
       console.error('فشل نشر المنشور', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء نشر المنشور')
+      return null
     } finally {
       this._socialPostsPending = Math.max(0, this._socialPostsPending - 1)
     }
   },
 
   async deleteSocialPost(id) {
-    const prev = [...this.socialPosts]
+    const prev = [...(this.socialPosts || [])]
     this.socialPosts = this.socialPosts.filter(p => p.id !== id)
     this.saveSocialPostsLocal()
     this._socialPostsPending++
@@ -4852,39 +5311,71 @@ export const store = reactive({
       if (!res.ok) {
         this.socialPosts = prev
         this.saveSocialPostsLocal()
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر حذف المنشور')
+        return false
       } else {
         this.addNotification('حذف منشور', 'تم حذف المنشور بنجاح.')
+        await this.loadSocialSummary()
+        return true
       }
     } catch (e) {
       this.socialPosts = prev
       this.saveSocialPostsLocal()
       console.error('فشل حذف المنشور', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء حذف المنشور')
+      return false
     } finally {
       this._socialPostsPending = Math.max(0, this._socialPostsPending - 1)
     }
   },
 
   async loadSocialSettings(isSilent = false) {
-    if (!this.token) return
+    if (!this.token) return null
     try {
       const res = await fetch(`${this.apiBase}/social/settings`, {
         headers: this.getAuthHeaders()
       })
       if (res.ok) {
         const data = await res.json()
-        if (data && typeof data === 'object') {
-          this.socialSettings = { ...this.socialSettings, ...data }
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          const next = { ...this.socialSettings }
+          for (const p of ['facebook', 'instagram', 'youtube', 'linkedin']) {
+            if (data[p]) {
+              next[p] = this._normalizeSocialSetting(p, data[p])
+            }
+          }
+          this.socialSettings = next
           this.saveSocialSettingsLocal()
+          return this.socialSettings
         }
+      } else if (!isSilent) {
+        const err = await res.json().catch(() => ({}))
+        this.toastError(err.message || 'تعذر تحميل إعدادات السوشيال ميديا')
       }
     } catch (e) {
-      if (!isSilent) console.error('فشل تحميل إعدادات السوشيال ميديا', e)
+      if (!isSilent) {
+        console.error('فشل تحميل إعدادات السوشيال ميديا', e)
+        this.toastError('تعذر الاتصال بالخادم أثناء تحميل الإعدادات')
+      }
     }
+    return null
   },
 
   async saveSocialSettings(platform, settingsData) {
+    const prevSettings = { ...(this.socialSettings || {}) }
+    const cleanInput = {}
+    for (const [k, v] of Object.entries(settingsData || {})) {
+      if (v !== undefined) {
+        cleanInput[k] = typeof v === 'string' ? v : v
+      }
+    }
+
     try {
-      this.socialSettings[platform] = { ...this.socialSettings[platform], ...settingsData }
+      this.socialSettings = {
+        ...this.socialSettings,
+        [platform]: this._normalizeSocialSetting(platform, cleanInput),
+      }
       this.saveSocialSettingsLocal()
 
       const res = await fetch(`${this.apiBase}/social/settings`, {
@@ -4892,35 +5383,71 @@ export const store = reactive({
         headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           platform,
-          ...settingsData
+          ...cleanInput
         })
       })
       if (res.ok) {
         const resp = await res.json()
         if (resp.setting) {
-          this.socialSettings[platform] = resp.setting
+          this.socialSettings = {
+            ...this.socialSettings,
+            [platform]: this._normalizeSocialSetting(platform, resp.setting),
+          }
           this.saveSocialSettingsLocal()
         }
         this.addNotification('إعدادات المنصة', `تم حفظ إعدادات ${platform} بنجاح.`)
-        return resp.setting
+        return this.socialSettings[platform]
+      } else {
+        this.socialSettings = prevSettings
+        this.saveSocialSettingsLocal()
+        const err = await res.json().catch(() => ({}))
+        const firstErr = err.errors ? Object.values(err.errors).flat()[0] : null
+        this.toastError(firstErr || err.message || 'تعذر حفظ إعدادات المنصة')
+        return null
       }
     } catch (e) {
+      this.socialSettings = prevSettings
+      this.saveSocialSettingsLocal()
       console.error('فشل حفظ إعدادات المنصة', e)
+      this.toastError('تعذر الاتصال بالخادم أثناء حفظ الإعدادات')
+      return null
     }
   },
 
-  async loadSocialSummary() {
-    if (!this.token) return
+  async loadSocialSummary(projectId = null) {
+    if (!this.token) return null
     try {
-      const res = await fetch(`${this.apiBase}/social/summary`, {
+      const hasProjectScope = projectId !== null && projectId !== undefined && projectId !== '' && projectId !== 'all'
+      const params = new URLSearchParams()
+      if (hasProjectScope) {
+        params.append('project_id', String(projectId))
+      }
+      const queryStr = params.toString() ? `?${params.toString()}` : ''
+      const res = await fetch(`${this.apiBase}/social/summary${queryStr}`, {
         headers: this.getAuthHeaders()
       })
       if (res.ok) {
-        this.socialSummary = await res.json()
+        const data = await res.json()
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          const normalized = {
+            total_accounts: Number(data.total_accounts || 0),
+            total_posts: Number(data.total_posts || 0),
+            published_posts: Number(data.published_posts || 0),
+            scheduled_posts: Number(data.scheduled_posts || 0),
+            draft_posts: Number(data.draft_posts || 0),
+            failed_posts: Number(data.failed_posts || 0),
+            by_project: Array.isArray(data.by_project) ? data.by_project : [],
+          }
+          if (!hasProjectScope) {
+            this.socialSummary = normalized
+          }
+          return normalized
+        }
       }
     } catch (e) {
       console.error('فشل تحميل ملخص السوشيال ميديا', e)
     }
+    return null
   }
 })
 

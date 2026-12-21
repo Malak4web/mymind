@@ -12,6 +12,7 @@ class SocialAccount extends Model
 
     protected $fillable = [
         'user_id',
+        'project_id',
         'platform',
         'account_id',
         'account_name',
@@ -23,7 +24,12 @@ class SocialAccount extends Model
         'metadata',
     ];
 
+    protected $hidden = [
+        'access_token',
+    ];
+
     protected $casts = [
+        'project_id' => 'integer',
         'followers_count' => 'integer',
         'metadata' => 'array',
     ];
@@ -31,5 +37,10 @@ class SocialAccount extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function project(): BelongsTo
+    {
+        return $this->belongsTo(Project::class);
     }
 }

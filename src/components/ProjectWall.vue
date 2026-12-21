@@ -4,9 +4,9 @@ import { store } from '../store'
 import TaskList from './TaskList.vue'
 import TaskBoard from './TaskBoard.vue'
 import SubtasksList from './SubtasksList.vue'
+import SocialMediaBoard from './SocialMediaBoard.vue'
 
 const ProjectDocuments = defineAsyncComponent(() => import('./ProjectDocuments.vue'))
-const SocialMediaBoard = defineAsyncComponent(() => import('./SocialMediaBoard.vue'))
 
 const emit = defineEmits(['back-home'])
 
@@ -259,23 +259,84 @@ const formatSafeUrl = (url) => {
   return `https://${url}`
 }
 
-// Project-scoped social account linking (stored cleanly in localMeta + resources)
-const linkedSocialAccountIds = computed(() => {
-  if (!project.value) return []
-  const meta = store.getProjectLocalMeta ? store.getProjectLocalMeta(project.value.id) : {}
-  return Array.isArray(meta.socialAccountIds) ? meta.socialAccountIds : []
+// Project-scoped social channel linking (persisted via DB project_id & store)
+const linkingAccountId = ref(null)
+
+const projectSocialStats = computed(() => {
+  if (!project.value) {
+    return { channelsCount: 0, totalFollowers: 0, totalPosts: 0, scheduledPosts: 0, publishedPosts: 0, draftPosts: 0, totalInteractions: 0 }
+  }
+  if (typeof store.getProjectSocialStats === 'function') {
+    return store.getProjectSocialStats(project.value.id)
+  }
+  const accounts = (store.socialAccounts || []).filter(a => Number(a.project_id) === Number(project.value.id))
+  const accIds = new Set(accounts.map(a => String(a.account_id)))
+  const posts = (store.socialPosts || []).filter(p =>
+    Array.isArray(p.account_ids) && p.account_ids.some(id => accIds.has(String(id)))
+  )
+  return {
+    channelsCount: accounts.length,
+    totalFollowers: accounts.reduce((sum, a) => sum + Number(a.followers_count || 0), 0),
+    totalPosts: posts.length,
+    scheduledPosts: posts.filter(p => p.status === 'scheduled').length,
+    publishedPosts: posts.filter(p => p.status === 'published').length,
+    draftPosts: posts.filter(p => p.status === 'draft').length,
+    totalInteractions: 0,
+  }
 })
 
-const toggleLinkedSocialAccount = (accId) => {
-  if (!project.value) return
-  const current = [...linkedSocialAccountIds.value]
-  const idx = current.indexOf(accId)
-  if (idx > -1) current.splice(idx, 1)
-  else current.push(accId)
-  store.saveProjectLocalMeta(project.value.id, { socialAccountIds: current })
-  // Force reactivity refresh on project meta
-  project.value._socialTick = Date.now()
+const linkedProjectAccounts = computed(() => {
+  if (!project.value) return []
+  if (typeof store.getProjectSocialAccounts === 'function') {
+    return store.getProjectSocialAccounts(project.value.id)
+  }
+  return (store.socialAccounts || []).filter(a => Number(a.project_id) === Number(project.value.id))
+})
+
+const unassignedSocialAccounts = computed(() => {
+  return (store.socialAccounts || []).filter(a => a.project_id === null || a.project_id === undefined || a.project_id === '')
+})
+
+const otherProjectSocialAccounts = computed(() => {
+  if (!project.value) return []
+  return (store.socialAccounts || []).filter(
+    a => a.project_id !== null && a.project_id !== undefined && a.project_id !== '' && Number(a.project_id) !== Number(project.value.id)
+  )
+})
+
+const getSocialAccountProjectName = (acc) => {
+  if (acc?.project?.name) return acc.project.name
+  const found = (store.projects || []).find(p => Number(p.id) === Number(acc?.project_id))
+  return found?.name || 'مشروع آخر'
 }
+
+const getSocialPlatformBadge = (platform) => {
+  switch (platform) {
+    case 'facebook': return { label: 'فيسبوك', icon: 'f', color: 'bg-blue-600' }
+    case 'instagram': return { label: 'انستجرام', icon: '📸', color: 'bg-rose-600' }
+    case 'youtube': return { label: 'يوتيوب', icon: '▶', color: 'bg-red-600' }
+    case 'linkedin': return { label: 'لينكد إن', icon: 'in', color: 'bg-sky-700' }
+    default: return { label: platform || 'قناة', icon: '🌐', color: 'bg-slate-600' }
+  }
+}
+
+const assignProjectSocialAccount = async (acc, targetProjectId) => {
+  if (!acc || linkingAccountId.value) return
+  linkingAccountId.value = acc.id
+  try {
+    if (typeof store.assignSocialAccountToProject === 'function') {
+      await store.assignSocialAccountToProject(acc.id, targetProjectId)
+    }
+  } finally {
+    linkingAccountId.value = null
+  }
+}
+
+watch(activeSection, (sec) => {
+  if (sec === 'social' && typeof store.migrateLegacyProjectSocialMeta === 'function') {
+    store.migrateLegacyProjectSocialMeta()
+  }
+})
 </script>
 
 <template>
@@ -506,7 +567,7 @@ const toggleLinkedSocialAccount = (accId) => {
             <div>
               <h2 class="text-sm sm:text-base font-black text-slate-900 dark:text-white">السوشيال ميديا</h2>
               <p class="text-[11px] text-slate-500 dark:text-slate-400">
-                {{ store.socialSummary?.scheduled_posts || 0 }} مجدول • {{ store.socialSummary?.total_posts || 0 }} منشور
+                {{ projectSocialStats.channelsCount }} قناة • {{ projectSocialStats.scheduledPosts }} مجدول • {{ projectSocialStats.totalPosts }} منشور
               </p>
             </div>
           </div>
@@ -745,34 +806,141 @@ const toggleLinkedSocialAccount = (accId) => {
       </div>
     </section>
 
-    <!-- Section: Social Media (with Project Account Linker) -->
-    <section v-else-if="activeSection === 'social'" class="space-y-3">
-      <div
-        v-if="(store.socialAccounts || []).length > 0"
-        class="bg-white dark:bg-slate-900 border border-rose-200/70 dark:border-rose-800/50 rounded-2xl p-3.5 space-y-2"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs font-extrabold text-slate-800 dark:text-slate-100">حسابات السوشيال المرتبطة بمشروع "{{ project.name }}"</span>
-          <span class="text-[11px] font-bold text-rose-600 dark:text-rose-400">{{ linkedSocialAccountIds.length }} مرتبط</span>
+    <!-- Section: Social Media (Persistent Bidirectional Channel Linker + Project-Scoped Board) -->
+    <section v-else-if="activeSection === 'social'" class="space-y-4">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-4 sm:p-5 space-y-4 shadow-sm">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="flex items-center gap-2.5">
+            <span class="w-9 h-9 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center text-lg">🔗</span>
+            <div>
+              <h2 class="text-sm sm:text-base font-black text-slate-900 dark:text-white">
+                ربط قنوات السوشيال ميديا بمشروع "{{ project.name }}"
+              </h2>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                كل قناة ترتبط بمشروع واحد فقط (أو تبقى غير مرتبطة) ويتم الحفظ مباشرة على السيرفر
+              </p>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-black bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
+            {{ linkedProjectAccounts.length }} قناة مرتبطة
+          </span>
         </div>
-        <div class="flex flex-wrap gap-1.5">
-          <button
-            v-for="acc in store.socialAccounts"
-            :key="acc.id"
-            type="button"
-            @click="toggleLinkedSocialAccount(acc.id)"
-            :class="[
-              'min-h-[34px] px-3 py-1 rounded-xl text-xs font-bold border transition cursor-pointer',
-              linkedSocialAccountIds.includes(acc.id)
-                ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-            ]"
-          >
-            {{ acc.account_name || acc.name || acc.platform }}
-          </button>
+
+        <div v-if="(store.socialAccounts || []).length === 0" class="rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+          لا توجد قنوات سوشيال مربوطة بحسابك حتى الآن — يمكنك ربط حساب جديد من اللوحة بالأسفل.
+        </div>
+
+        <div v-else class="space-y-3">
+          <!-- Linked to this project -->
+          <div v-if="linkedProjectAccounts.length > 0" class="space-y-2">
+            <div class="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400">
+              ✓ القنوات المرتبطة بهذا المشروع ({{ linkedProjectAccounts.length }})
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                v-for="acc in linkedProjectAccounts"
+                :key="'linked-' + acc.id"
+                class="rounded-2xl p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-between gap-2"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span
+                    :class="['w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black text-white shrink-0', getSocialPlatformBadge(acc.platform).color]"
+                  >
+                    {{ getSocialPlatformBadge(acc.platform).icon }}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-black text-slate-900 dark:text-white truncate">{{ acc.account_name || acc.platform }}</div>
+                    <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      {{ getSocialPlatformBadge(acc.platform).label }}
+                      <span v-if="acc.followers_count"> • {{ Number(acc.followers_count).toLocaleString() }} متابع</span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="assignProjectSocialAccount(acc, null)"
+                  :disabled="linkingAccountId === acc.id"
+                  class="min-h-[44px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-xs font-extrabold hover:bg-rose-50 dark:hover:bg-rose-950/40 active:scale-95 transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  إزالة الربط
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Unassigned channels -->
+          <div v-if="unassignedSocialAccounts.length > 0" class="space-y-2">
+            <div class="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+              🌐 قنوات غير مرتبطة بأي مشروع ({{ unassignedSocialAccounts.length }})
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                v-for="acc in unassignedSocialAccounts"
+                :key="'unassigned-' + acc.id"
+                class="rounded-2xl p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 flex items-center justify-between gap-2"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span
+                    :class="['w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black text-white shrink-0', getSocialPlatformBadge(acc.platform).color]"
+                  >
+                    {{ getSocialPlatformBadge(acc.platform).icon }}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-black text-slate-900 dark:text-white truncate">{{ acc.account_name || acc.platform }}</div>
+                    <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">{{ getSocialPlatformBadge(acc.platform).label }} • غير مرتبط</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="assignProjectSocialAccount(acc, project.id)"
+                  :disabled="linkingAccountId === acc.id"
+                  class="min-h-[44px] px-3.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-extrabold active:scale-95 transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  ربط بالمشروع
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Linked to other projects -->
+          <div v-if="otherProjectSocialAccounts.length > 0" class="space-y-2">
+            <div class="text-[11px] font-extrabold text-amber-700 dark:text-amber-400">
+              📁 قنوات مرتبطة بمشاريع أخرى ({{ otherProjectSocialAccounts.length }})
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div
+                v-for="acc in otherProjectSocialAccounts"
+                :key="'other-' + acc.id"
+                class="rounded-2xl p-3 bg-amber-50/40 dark:bg-amber-950/15 border border-amber-200/70 dark:border-amber-800/40 flex items-center justify-between gap-2"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span
+                    :class="['w-9 h-9 rounded-xl flex items-center justify-center text-xs font-black text-white shrink-0', getSocialPlatformBadge(acc.platform).color]"
+                  >
+                    {{ getSocialPlatformBadge(acc.platform).icon }}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-black text-slate-900 dark:text-white truncate">{{ acc.account_name || acc.platform }}</div>
+                    <div class="text-[10px] text-amber-700 dark:text-amber-300 font-bold truncate">
+                      مرتبط بـ: {{ getSocialAccountProjectName(acc) }}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  @click="assignProjectSocialAccount(acc, project.id)"
+                  :disabled="linkingAccountId === acc.id"
+                  class="min-h-[44px] px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold active:scale-95 transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  نقل لهذا المشروع
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-      <SocialMediaBoard />
+
+      <SocialMediaBoard :project-id="project.id" />
     </section>
 
     <!-- Section: Project Notes -->

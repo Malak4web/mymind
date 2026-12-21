@@ -198,6 +198,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/social/oauth/{platform}/logout', [SocialOAuthController::class, 'logout']);
     Route::get('/social/accounts', [SocialMediaController::class, 'getAccounts']);
     Route::post('/social/accounts', [SocialMediaController::class, 'storeAccount']);
+    Route::put('/social/accounts/{id}', [SocialMediaController::class, 'updateAccount']);
     Route::delete('/social/accounts/{id}', [SocialMediaController::class, 'deleteAccount']);
 
     Route::get('/social/posts', [SocialMediaController::class, 'getPosts']);

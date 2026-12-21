@@ -72,6 +72,61 @@ const showSecrets = ref({
 const socialSaving = ref(false)
 const socialSuccessMsg = ref('')
 const socialErrorMsg = ref('')
+const oauthAuthStatus = ref({
+  facebook: null,
+  instagram: null,
+  youtube: null,
+  linkedin: null,
+})
+let socialSuccessTimer = null
+let oauthPopupRef = null
+let oauthPopupCheckTimer = null
+
+const clearOAuthPopupWatcher = () => {
+  if (oauthPopupCheckTimer) {
+    clearInterval(oauthPopupCheckTimer)
+    oauthPopupCheckTimer = null
+  }
+  oauthPopupRef = null
+}
+
+const startPopupCloseWatcher = (win) => {
+  clearOAuthPopupWatcher()
+  if (!win) {
+    isOAuthLoggingIn.value = false
+    return
+  }
+  oauthPopupRef = win
+  oauthPopupCheckTimer = setInterval(() => {
+    try {
+      if (!oauthPopupRef || oauthPopupRef.closed) {
+        clearOAuthPopupWatcher()
+        isOAuthLoggingIn.value = false
+      }
+    } catch (e) {
+      clearOAuthPopupWatcher()
+      isOAuthLoggingIn.value = false
+    }
+  }, 400)
+}
+
+const refreshSocialAuthStatus = async (platform) => {
+  if (!store.token || typeof store.checkSocialAuthStatus !== 'function') return
+  try {
+    const status = await store.checkSocialAuthStatus(platform)
+    if (status && typeof status === 'object') {
+      oauthAuthStatus.value[platform] = status
+    }
+  } catch (e) {}
+}
+
+const isCurrentPlatformConnected = computed(() => {
+  const p = activeSocialPlatform.value
+  return Boolean(
+    oauthAuthStatus.value[p]?.is_authenticated ||
+    store.socialSettings?.[p]?.access_token
+  )
+})
 
 const syncSocialSettingsFromStore = () => {
   if (store.socialSettings) {
@@ -107,10 +162,20 @@ const savePlatformSettings = async (platform) => {
   socialSuccessMsg.value = ''
   socialErrorMsg.value = ''
   try {
-    const res = await store.saveSocialSettings(platform, socialSettingsForms.value[platform])
+    const form = socialSettingsForms.value[platform] || {}
+    const payload = {
+      app_id: form.app_id || '',
+      app_secret: form.app_secret || '',
+      is_active: form.is_active !== false,
+    }
+    if (platform === 'youtube') {
+      payload.api_key = form.api_key || ''
+    }
+    const res = await store.saveSocialSettings(platform, payload)
     if (res) {
       socialSuccessMsg.value = `تم حفظ إعدادات ${getPlatformName(platform)} بنجاح!`
-      setTimeout(() => { socialSuccessMsg.value = '' }, 4000)
+      if (socialSuccessTimer) clearTimeout(socialSuccessTimer)
+      socialSuccessTimer = setTimeout(() => { socialSuccessMsg.value = '' }, 4000)
     } else {
       socialErrorMsg.value = 'تعذر حفظ الإعدادات، يرجى المحاولة لاحقاً'
     }
@@ -122,7 +187,33 @@ const savePlatformSettings = async (platform) => {
 }
 
 const isOAuthLoggingIn = ref(false)
+
+const handleOAuthWindowMessage = async (event) => {
+  if (!event?.data || event.data.type !== 'social_oauth_callback') return
+  clearOAuthPopupWatcher()
+  isOAuthLoggingIn.value = false
+  const cbPlatform = event.data.platform || activeSocialPlatform.value
+
+  if (event.data.success) {
+    socialErrorMsg.value = ''
+    oauthAuthStatus.value[cbPlatform] = {
+      ...(oauthAuthStatus.value[cbPlatform] || {}),
+      is_authenticated: true,
+    }
+    socialSuccessMsg.value = `تم ربط حساب ${getPlatformName(cbPlatform)} بنجاح!`
+    if (socialSuccessTimer) clearTimeout(socialSuccessTimer)
+    socialSuccessTimer = setTimeout(() => { socialSuccessMsg.value = '' }, 4000)
+    if (store.token) {
+      await store.loadSocialSettings(true)
+      await refreshSocialAuthStatus(cbPlatform)
+    }
+  } else {
+    socialErrorMsg.value = event.data.error || 'فشل تسجيل الدخول على المنصة'
+  }
+}
+
 const startPlatformLogin = async (platform, forceDirect = false) => {
+  clearOAuthPopupWatcher()
   isOAuthLoggingIn.value = true
   socialSuccessMsg.value = ''
   socialErrorMsg.value = ''
@@ -170,21 +261,26 @@ const startPlatformLogin = async (platform, forceDirect = false) => {
       }
       if (popup && !popup.closed) {
         popup.location.href = res.redirect_url
+        startPopupCloseWatcher(popup)
       } else {
         const tab = window.open(res.redirect_url, '_blank')
-        if (!tab) {
+        if (tab) {
+          startPopupCloseWatcher(tab)
+        } else {
           window.location.href = res.redirect_url
         }
       }
     } else {
       if (popup && !popup.closed) popup.close()
+      clearOAuthPopupWatcher()
+      isOAuthLoggingIn.value = false
       socialErrorMsg.value = res?.message || 'تعذر بدء تسجيل الدخول، تأكد من صحة Client ID & Secret'
     }
   } catch (e) {
     if (popup && !popup.closed) popup.close()
-    socialErrorMsg.value = 'حدث خطأ أثناء محاولة بدء تسجيل الدخول'
-  } finally {
+    clearOAuthPopupWatcher()
     isOAuthLoggingIn.value = false
+    socialErrorMsg.value = 'حدث خطأ أثناء محاولة بدء تسجيل الدخول'
   }
 }
 
@@ -327,6 +423,15 @@ const updateHashFromTab = (tab) => {
 
 watch(activeTab, (newTab) => {
   updateHashFromTab(newTab)
+  if (newTab === 'social-settings' && store.token) {
+    refreshSocialAuthStatus(activeSocialPlatform.value)
+  }
+})
+
+watch(activeSocialPlatform, (newPlat) => {
+  if (activeTab.value === 'social-settings' && store.token) {
+    refreshSocialAuthStatus(newPlat)
+  }
 })
 
 const handleHashChange = () => {
@@ -344,12 +449,22 @@ const handleHashChange = () => {
 
 onMounted(() => {
   window.addEventListener('hashchange', handleHashChange)
+  window.addEventListener('message', handleOAuthWindowMessage)
   handleHashChange()
   fetchUsersAndRoles()
+  if (activeTab.value === 'social-settings' && store.token) {
+    refreshSocialAuthStatus(activeSocialPlatform.value)
+  }
 })
 
 onUnmounted(() => {
   window.removeEventListener('hashchange', handleHashChange)
+  window.removeEventListener('message', handleOAuthWindowMessage)
+  clearOAuthPopupWatcher()
+  if (socialSuccessTimer) {
+    clearTimeout(socialSuccessTimer)
+    socialSuccessTimer = null
+  }
 })
 
 const handleSaveUser = async () => {
@@ -1529,9 +1644,17 @@ const handleSaveTaskTemplate = async () => {
           <!-- Platform Title Bar & Active Switch -->
           <div class="flex items-center justify-between flex-row-reverse pb-4 border-b border-slate-200/80 dark:border-slate-800">
             <div class="text-right">
-              <h4 class="text-sm font-black text-slate-900 dark:text-slate-100">
-                إعدادات وتطبيق {{ getPlatformName(activeSocialPlatform) }}
-              </h4>
+              <div class="flex items-center gap-2 flex-wrap justify-end">
+                <span
+                  v-if="isCurrentPlatformConnected"
+                  class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                >
+                  ✓ متصل بالحساب
+                </span>
+                <h4 class="text-sm font-black text-slate-900 dark:text-slate-100">
+                  إعدادات وتطبيق {{ getPlatformName(activeSocialPlatform) }}
+                </h4>
+              </div>
               <p class="text-[11px] text-slate-400 mt-0.5">
                 مفاتيح تطبيق المطور (App ID & Secret) لاستخدام تطبيقك الخاص للنشر والجدولة
               </p>

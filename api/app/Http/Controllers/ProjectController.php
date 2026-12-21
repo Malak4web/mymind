@@ -106,7 +106,7 @@ class ProjectController extends Controller
               });
         });
 
-        $projects = $query->get()->map(function ($p) {
+        $projects = $query->get()->map(function ($p) use ($user) {
             $pData = $p->toArray();
             $pData['member_ids'] = $p->users->pluck('id')->all();
             $pData['category_id'] = $p->category_id;
@@ -147,6 +147,9 @@ class ProjectController extends Controller
 
             $pData['files_count'] = \App\Models\ProjectFile::where('project_id', $p->id)->count();
             $pData['notes_count'] = \App\Models\Note::where('project_id', $p->id)->count();
+            $pData['social_accounts_count'] = \App\Models\SocialAccount::where('user_id', $user->id)
+                ->where('project_id', $p->id)
+                ->count();
 
             return $pData;
         });
@@ -412,11 +415,23 @@ class ProjectController extends Controller
         $project = $this->authorizedProject($id);
         $this->assertPermission('manage-projects');
 
+        $affectedUserIds = \App\Models\SocialAccount::where('project_id', $project->id)
+            ->pluck('user_id')
+            ->unique()
+            ->all();
+        if (!empty($affectedUserIds)) {
+            \App\Models\SocialAccount::where('project_id', $project->id)
+                ->update(['project_id' => null]);
+        }
+
         $project->update(['is_deleted' => true]);
         $project->delete(); // SoftDeletes call
 
         try {
             broadcast(new DataChanged(request()->user()->id, 'projects', (int)$id))->toOthers();
+            foreach ($affectedUserIds as $uid) {
+                broadcast(new DataChanged((int)$uid, 'social_accounts'))->toOthers();
+            }
         } catch (\Throwable $e) {
             Log::warning('Broadcasting failed in ProjectController@destroy: ' . $e->getMessage());
         }

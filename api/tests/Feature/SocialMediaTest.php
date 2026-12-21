@@ -2,11 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Events\DataChanged;
+use App\Models\Permission;
+use App\Models\Project;
+use App\Models\Role;
 use App\Models\SocialAccount;
 use App\Models\SocialPost;
 use App\Models\SocialSetting;
 use App\Models\User;
+use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -804,6 +812,755 @@ XML, 200),
         $this->assertCount(1, $scheduled);
         $this->assertEquals('scheduled', $scheduled[0]['status']);
         $this->assertStringContainsString('ريلز مجدول على إنستجرام عبر ميتا', $scheduled[0]['content']);
+    }
+
+    // =========================================================================
+    // 1. Broadcast Privacy (DataChanged)
+    // =========================================================================
+
+    public function test_data_changed_broadcasts_social_events_only_to_private_user_channel()
+    {
+        $accEvent = new DataChanged($this->userA->id, 'social_accounts');
+        $accChannels = $accEvent->broadcastOn();
+        $this->assertCount(1, $accChannels);
+        $this->assertInstanceOf(PrivateChannel::class, $accChannels[0]);
+        $this->assertEquals('private-user.' . $this->userA->id, $accChannels[0]->name);
+
+        $postEvent = new DataChanged($this->userA->id, 'social_posts');
+        $postChannels = $postEvent->broadcastOn();
+        $this->assertCount(1, $postChannels);
+        $this->assertInstanceOf(PrivateChannel::class, $postChannels[0]);
+        $this->assertEquals('private-user.' . $this->userA->id, $postChannels[0]->name);
+
+        Event::fake([DataChanged::class]);
+        Sanctum::actingAs($this->userA);
+
+        $this->postJson('/api/social/accounts', [
+            'platform' => 'facebook',
+            'account_id' => 'fb_priv_1',
+            'account_name' => 'صفحة خاصة',
+        ])->assertStatus(201);
+
+        Event::assertDispatched(DataChanged::class, function (DataChanged $event) {
+            $channels = array_map(fn ($ch) => $ch->name, $event->broadcastOn());
+            return $event->type === 'social_accounts'
+                && $channels === ['private-user.' . $this->userA->id]
+                && !in_array('private-user.' . $this->userB->id, $channels, true);
+        });
+
+        Event::assertDispatched(DataChanged::class, function (DataChanged $event) {
+            $channels = array_map(fn ($ch) => $ch->name, $event->broadcastOn());
+            return $event->type === 'social_posts'
+                && $channels === ['private-user.' . $this->userA->id]
+                && !in_array('private-user.' . $this->userB->id, $channels, true);
+        });
+    }
+
+    // =========================================================================
+    // 2. OAuth Security, XSS Escaping, Refresh Token & Reconnect Preservation
+    // =========================================================================
+
+    public function test_oauth_callback_escapes_xss_in_error_messages()
+    {
+        $xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>';
+        $res = $this->get('/api/social/oauth/facebook/callback?error=' . urlencode($xssPayload));
+
+        $res->assertStatus(200);
+        $content = $res->getContent();
+        $this->assertStringNotContainsString('<script>alert("xss")</script>', $content);
+        $this->assertStringNotContainsString('<img src=x onerror=alert(1)>', $content);
+        $this->assertStringContainsString('&lt;script&gt;', $content);
+    }
+
+    public function test_oauth_callback_rejects_missing_empty_or_rt_prefixed_state()
+    {
+        SocialSetting::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'youtube',
+            'app_id' => 'yt_app',
+            'app_secret' => 'yt_secret',
+            'webhook_verify_token' => 'rt:secret_refresh_token_123',
+            'is_active' => true,
+        ]);
+
+        // Missing state
+        $resMissing = $this->get('/api/social/oauth/youtube/callback?code=auth_code_1');
+        $resMissing->assertStatus(200);
+        $this->assertStringContainsString('"success":false', $resMissing->getContent());
+
+        // Empty state
+        $resEmpty = $this->get('/api/social/oauth/youtube/callback?code=auth_code_1&state=');
+        $resEmpty->assertStatus(200);
+        $this->assertStringContainsString('"success":false', $resEmpty->getContent());
+
+        // rt:-prefixed state must NEVER match webhook_verify_token
+        $resRt = $this->get('/api/social/oauth/youtube/callback?code=auth_code_1&state=' . urlencode('rt:secret_refresh_token_123'));
+        $resRt->assertStatus(200);
+        $this->assertStringContainsString('"success":false', $resRt->getContent());
+
+        // Ensure refresh token in setting was not cleared or abused
+        $setting = SocialSetting::where('user_id', $this->userA->id)->where('platform', 'youtube')->first();
+        $this->assertNull($setting->access_token);
+        $this->assertEquals('rt:secret_refresh_token_123', $setting->webhook_verify_token);
+    }
+
+    public function test_saving_settings_and_oauth_redirect_and_reauth_preserve_tokens_and_refresh_token()
+    {
+        Sanctum::actingAs($this->userA);
+
+        SocialSetting::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'youtube',
+            'app_id' => 'old_yt_app',
+            'app_secret' => 'old_yt_secret',
+            'api_key' => 'old_api_key',
+            'access_token' => 'ya29.existing_access_token',
+            'webhook_verify_token' => 'rt:1//preserved_refresh_token',
+            'is_active' => true,
+        ]);
+
+        // Save only app_id/app_secret/api_key/is_active like Settings.vue does
+        $saveRes = $this->postJson('/api/social/settings', [
+            'platform' => 'youtube',
+            'app_id' => 'new_yt_app',
+            'app_secret' => 'new_yt_secret',
+            'api_key' => 'new_api_key',
+            'is_active' => true,
+        ]);
+        $saveRes->assertStatus(200);
+
+        $setting = SocialSetting::where('user_id', $this->userA->id)->where('platform', 'youtube')->first();
+        $this->assertEquals('ya29.existing_access_token', $setting->access_token);
+        $this->assertEquals('rt:1//preserved_refresh_token', $setting->webhook_verify_token);
+
+        // Request OAuth redirect URL -> must NOT overwrite rt: in webhook_verify_token
+        $redirectRes = $this->getJson('/api/social/oauth/youtube/redirect');
+        $redirectRes->assertStatus(200);
+        $state = $redirectRes->json('state');
+        $this->assertNotEmpty($state);
+
+        $setting->refresh();
+        $this->assertEquals('rt:1//preserved_refresh_token', $setting->webhook_verify_token);
+
+        // Re-auth callback returns new access_token WITHOUT refresh_token -> must preserve existing rt:
+        Http::fake([
+            'https://oauth2.googleapis.com/token' => Http::response([
+                'access_token' => 'ya29.reauthed_token',
+                'expires_in' => 3600,
+            ], 200),
+        ]);
+
+        $cbRes = $this->get('/api/social/oauth/youtube/callback?code=reauth_code&state=' . urlencode($state));
+        $cbRes->assertStatus(200);
+        $this->assertStringContainsString('"success":true', $cbRes->getContent());
+
+        $setting->refresh();
+        $this->assertEquals('ya29.reauthed_token', $setting->access_token);
+        $this->assertEquals('rt:1//preserved_refresh_token', $setting->webhook_verify_token);
+    }
+
+    public function test_instagram_logout_clears_meta_fallback_so_status_becomes_unauthenticated()
+    {
+        Sanctum::actingAs($this->userA);
+
+        SocialSetting::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'facebook',
+            'access_token' => 'shared_meta_token_abc',
+            'is_active' => true,
+        ]);
+        SocialSetting::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'instagram',
+            'access_token' => 'shared_meta_token_abc',
+            'is_active' => true,
+        ]);
+
+        $this->getJson('/api/social/oauth/instagram/status')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', true);
+
+        $this->postJson('/api/social/oauth/instagram/logout')
+            ->assertStatus(200);
+
+        $this->getJson('/api/social/oauth/instagram/status')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', false);
+
+        $this->getJson('/api/social/available-pages?platform=instagram')
+            ->assertStatus(200)
+            ->assertJsonPath('needs_login', true);
+    }
+
+    public function test_linkedin_available_pages_include_page_access_token()
+    {
+        Sanctum::actingAs($this->userA);
+
+        SocialSetting::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'linkedin',
+            'access_token' => 'real_li_oauth_token_999',
+            'is_active' => true,
+        ]);
+
+        Http::fake([
+            'https://api.linkedin.com/v2/organizationAcls*' => Http::response([
+                'elements' => [
+                    [
+                        'organization~' => [
+                            'id' => '987654',
+                            'localizedName' => 'شركة التقنية الحديثة',
+                            'vanityName' => 'modern-tech',
+                        ],
+                    ],
+                ],
+            ], 200),
+        ]);
+
+        $res = $this->getJson('/api/social/available-pages?platform=linkedin');
+        $res->assertStatus(200)
+            ->assertJsonPath('needs_login', false)
+            ->assertJsonPath('pages.0.account_id', '987654')
+            ->assertJsonPath('pages.0.page_access_token', 'real_li_oauth_token_999');
+    }
+
+    public function test_reconnecting_account_preserves_access_token_metadata_and_project_id()
+    {
+        Sanctum::actingAs($this->userA);
+
+        $project = Project::create([
+            'user_id' => $this->userA->id,
+            'name' => 'مشروع البراند',
+        ]);
+
+        $existing = SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $project->id,
+            'platform' => 'youtube',
+            'account_id' => 'UC_reconnect_1',
+            'account_name' => 'الاسم القديم',
+            'access_token' => 'existing_secret_yt_token',
+            'followers_count' => 1000,
+            'metadata' => [
+                'refresh_token' => 'rt_keep_me',
+                'last_synced_at' => '2026-10-01T00:00:00Z',
+            ],
+        ]);
+
+        Http::fake([
+            'https://www.googleapis.com/*' => Http::response(['items' => []], 200),
+            'https://www.youtube.com/*' => Http::response('', 200),
+        ]);
+
+        // Reconnect without access_token, metadata, or project_id
+        $res = $this->postJson('/api/social/accounts', [
+            'platform' => 'youtube',
+            'account_id' => 'UC_reconnect_1',
+            'account_name' => 'الاسم المحدث',
+            'followers_count' => 2500,
+        ]);
+
+        $res->assertStatus(201)
+            ->assertJsonPath('account_name', 'الاسم المحدث')
+            ->assertJsonPath('project_id', $project->id);
+
+        $existing->refresh();
+        $this->assertEquals('existing_secret_yt_token', $existing->access_token);
+        $this->assertEquals($project->id, $existing->project_id);
+        $this->assertEquals('rt_keep_me', $existing->metadata['refresh_token'] ?? null);
+        $this->assertEquals('2026-10-01T00:00:00Z', $existing->metadata['last_synced_at'] ?? null);
+    }
+
+    // =========================================================================
+    // 3. Project <-> Channel Linking, Privacy & Soft Delete Unlinking
+    // =========================================================================
+
+    public function test_project_channel_linking_reassigning_unlinking_and_hiding_access_token()
+    {
+        Sanctum::actingAs($this->userA);
+
+        $projectA = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع أ', 'icon' => '🚀', 'accent_color' => 'indigo']);
+        $projectB = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع ب', 'icon' => '📱', 'accent_color' => 'rose']);
+        $otherUserProject = Project::create(['user_id' => $this->userB->id, 'name' => 'مشروع المستخدم ب']);
+
+        // Connect with project_id = projectA
+        $createRes = $this->postJson('/api/social/accounts', [
+            'platform' => 'facebook',
+            'account_id' => 'fb_link_1',
+            'account_name' => 'صفحة قابلة للربط',
+            'access_token' => 'top_secret_page_token',
+            'project_id' => $projectA->id,
+        ]);
+
+        $createRes->assertStatus(201)
+            ->assertJsonPath('project_id', $projectA->id)
+            ->assertJsonPath('project.id', $projectA->id)
+            ->assertJsonPath('project.name', 'مشروع أ')
+            ->assertJsonMissing(['access_token' => 'top_secret_page_token']);
+
+        $this->assertArrayNotHasKey('access_token', $createRes->json());
+        $accountDbId = $createRes->json('id');
+
+        // GET /api/social/accounts must also hide access_token
+        $listRes = $this->getJson('/api/social/accounts');
+        $listRes->assertStatus(200);
+        $this->assertArrayNotHasKey('access_token', $listRes->json('0'));
+
+        // Reassign to projectB
+        $reassignRes = $this->putJson("/api/social/accounts/{$accountDbId}", [
+            'project_id' => $projectB->id,
+            'account_name' => 'صفحة منقولة لمشروع ب',
+        ]);
+        $reassignRes->assertStatus(200)
+            ->assertJsonPath('project_id', $projectB->id)
+            ->assertJsonPath('project.id', $projectB->id)
+            ->assertJsonPath('account_name', 'صفحة منقولة لمشروع ب');
+        $this->assertArrayNotHasKey('access_token', $reassignRes->json());
+
+        // Unlink (project_id = null)
+        $unlinkRes = $this->putJson("/api/social/accounts/{$accountDbId}", [
+            'project_id' => null,
+        ]);
+        $unlinkRes->assertStatus(200)
+            ->assertJsonPath('project_id', null)
+            ->assertJsonPath('project', null);
+
+        // Attempt to link to another user's project -> 403
+        $this->putJson("/api/social/accounts/{$accountDbId}", [
+            'project_id' => $otherUserProject->id,
+        ])->assertStatus(403);
+
+        $this->postJson('/api/social/accounts', [
+            'platform' => 'instagram',
+            'account_id' => 'ig_unauth_1',
+            'account_name' => 'قناة غير مصرحة',
+            'project_id' => $otherUserProject->id,
+        ])->assertStatus(403);
+    }
+
+    public function test_projects_index_scopes_social_accounts_count_per_user_and_destroy_unlinks_channels()
+    {
+        $manageProjects = Permission::firstOrCreate(['slug' => 'manage-projects'], ['name' => 'إدارة المشاريع']);
+        $role = Role::create(['name' => 'مدير مشاريع', 'description' => 'مدير']);
+        $role->permissions()->attach($manageProjects->id);
+        $this->userA->update(['role_id' => $role->id]);
+        $this->userA->refresh();
+
+        $sharedProject = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع مشترك']);
+        $sharedProject->users()->attach($this->userB->id);
+
+        $accA = SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $sharedProject->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_shared_a',
+            'account_name' => 'قناة المستخدم أ',
+        ]);
+
+        SocialAccount::create([
+            'user_id' => $this->userB->id,
+            'project_id' => $sharedProject->id,
+            'platform' => 'instagram',
+            'account_id' => 'ig_shared_b',
+            'account_name' => 'قناة المستخدم ب',
+        ]);
+
+        // User A sees social_accounts_count = 1 (only own channel)
+        Sanctum::actingAs($this->userA);
+        $projResA = $this->getJson('/api/projects');
+        $projResA->assertStatus(200);
+        $projA = collect($projResA->json())->firstWhere('id', $sharedProject->id);
+        $this->assertEquals(1, $projA['social_accounts_count']);
+
+        // User B sees social_accounts_count = 1 (only User B's channel, never User A's)
+        Sanctum::actingAs($this->userB);
+        $projResB = $this->getJson('/api/projects');
+        $projResB->assertStatus(200);
+        $projB = collect($projResB->json())->firstWhere('id', $sharedProject->id);
+        $this->assertEquals(1, $projB['social_accounts_count']);
+
+        // Soft-deleting the project by User A unlinks all referencing channels
+        Sanctum::actingAs($this->userA);
+        $this->deleteJson("/api/projects/{$sharedProject->id}")->assertStatus(200);
+
+        $accA->refresh();
+        $this->assertNull($accA->project_id);
+        $this->assertNull(SocialAccount::where('account_id', 'ig_shared_b')->first()->project_id);
+    }
+
+    // =========================================================================
+    // 4. Project Filtering on Accounts, Posts, Sync & Separated Analytics
+    // =========================================================================
+
+    public function test_project_filtering_on_accounts_posts_and_sync_posts()
+    {
+        Sanctum::actingAs($this->userA);
+
+        $projA = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع ألف']);
+        $projB = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع باء']);
+
+        $accA = SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $projA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_proj_a',
+            'account_name' => 'صفحة مشروع أ',
+            'followers_count' => 1000,
+            'access_token' => 'demo_token_a',
+        ]);
+        $accB = SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $projB->id,
+            'platform' => 'instagram',
+            'account_id' => 'ig_proj_b',
+            'account_name' => 'إنستجرام مشروع ب',
+            'followers_count' => 2000,
+            'access_token' => 'demo_token_b',
+        ]);
+        $accUnassigned = SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => null,
+            'platform' => 'linkedin',
+            'account_id' => 'li_unassigned',
+            'account_name' => 'لينكدإن مستقل',
+            'followers_count' => 500,
+            'access_token' => 'demo_token_u',
+        ]);
+
+        // Filter accounts by project_id
+        $this->getJson("/api/social/accounts?project_id={$projA->id}")
+            ->assertStatus(200)
+            ->assertJsonCount(1)
+            ->assertJsonPath('0.account_id', 'fb_proj_a');
+
+        $this->getJson('/api/social/accounts?project_id=unassigned')
+            ->assertStatus(200)
+            ->assertJsonCount(1)
+            ->assertJsonPath('0.account_id', 'li_unassigned');
+
+        // Create post with project_id and empty account_ids -> auto-resolves ONLY projA channels
+        $postARes = $this->postJson('/api/social/posts', [
+            'content' => 'منشور خاص بمشروع ألف فقط',
+            'platforms' => ['facebook'],
+            'account_ids' => [],
+            'project_id' => $projA->id,
+            'status' => 'draft',
+        ]);
+        $postARes->assertStatus(201);
+        $this->assertEquals(['fb_proj_a'], $postARes->json('account_ids'));
+
+        // Post in projB
+        $this->postJson('/api/social/posts', [
+            'content' => 'منشور خاص بمشروع باء',
+            'platforms' => ['instagram'],
+            'account_ids' => ['ig_proj_b'],
+            'status' => 'draft',
+        ])->assertStatus(201);
+
+        // Unassigned post (empty account_ids, no project_id)
+        $this->postJson('/api/social/posts', [
+            'content' => 'منشور عام بدون قناة محددة',
+            'platforms' => ['linkedin'],
+            'account_ids' => [],
+            'status' => 'draft',
+        ])->assertStatus(201);
+
+        // Filter posts by projA -> only projA post
+        $postsA = $this->getJson("/api/social/posts?project_id={$projA->id}");
+        $postsA->assertStatus(200)->assertJsonCount(1);
+        $this->assertEquals('منشور خاص بمشروع ألف فقط', $postsA->json('0.content'));
+
+        // Filter posts by unassigned -> unassigned post
+        $postsUnassigned = $this->getJson('/api/social/posts?project_id=unassigned');
+        $postsUnassigned->assertStatus(200)->assertJsonCount(1);
+        $this->assertEquals('منشور عام بدون قناة محددة', $postsUnassigned->json('0.content'));
+
+        // Scoped sync-posts by project_id
+        $syncRes = $this->postJson('/api/social/sync-posts', [
+            'project_id' => $projA->id,
+        ]);
+        $syncRes->assertStatus(200)
+            ->assertJsonPath('synced_accounts', 1);
+    }
+
+    public function test_separated_summary_and_analytics_isolate_sibling_pages_and_deduplicate_project_posts()
+    {
+        Sanctum::actingAs($this->userA);
+
+        $projA = Project::create(['user_id' => $this->userA->id, 'name' => 'مشروع متكامل', 'icon' => '💎', 'accent_color' => 'violet']);
+
+        // Two Facebook pages in the same project (tests zero cross-contamination!)
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $projA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_page_one',
+            'account_name' => 'فيسبوك الأولى',
+            'followers_count' => 10000,
+        ]);
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => $projA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_page_two',
+            'account_name' => 'فيسبوك الثانية',
+            'followers_count' => 5000,
+        ]);
+        // One unassigned channel
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'project_id' => null,
+            'platform' => 'instagram',
+            'account_id' => 'ig_solo',
+            'account_name' => 'إنستجرام مستقل',
+            'followers_count' => 3000,
+        ]);
+
+        // Post exclusively on fb_page_one
+        SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'منشور الصفحة الأولى فقط',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_page_one'],
+            'status' => 'published',
+            'published_at' => now(),
+            'metrics' => ['likes' => 100, 'comments' => 20, 'shares' => 10, 'views' => 1000, 'engagement_rate' => 1.3],
+        ]);
+
+        // Multi-account post shared across fb_page_one and fb_page_two -> must be deduplicated at project level
+        SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'منشور مشترك للصفحتين',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_page_one', 'fb_page_two'],
+            'status' => 'published',
+            'published_at' => now(),
+            'metrics' => ['likes' => 40, 'comments' => 10, 'shares' => 5, 'views' => 500, 'engagement_rate' => 0.37],
+        ]);
+
+        // Unassigned-account post (empty account_ids on instagram)
+        SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'منشور بدون حساب محدد',
+            'platforms' => ['instagram'],
+            'account_ids' => [],
+            'status' => 'published',
+            'published_at' => now(),
+            'metrics' => ['likes' => 60, 'comments' => 5, 'shares' => 2, 'views' => 400, 'engagement_rate' => 2.23],
+        ]);
+
+        // 1. Summary check (global + by_project + scoped)
+        $summaryRes = $this->getJson('/api/social/summary');
+        $summaryRes->assertStatus(200)
+            ->assertJsonPath('total_accounts', 3)
+            ->assertJsonPath('total_posts', 3);
+
+        $byProject = collect($summaryRes->json('by_project'));
+        $projSummary = $byProject->firstWhere('project_id', $projA->id);
+        $this->assertNotNull($projSummary);
+        $this->assertEquals(2, $projSummary['accounts_count']);
+        $this->assertEquals(15000, $projSummary['total_followers']);
+        $this->assertEquals(2, $projSummary['total_posts']); // deduplicated!
+
+        $scopedSummary = $this->getJson("/api/social/summary?project_id={$projA->id}");
+        $scopedSummary->assertStatus(200)
+            ->assertJsonPath('total_accounts', 2)
+            ->assertJsonPath('total_posts', 2);
+
+        // 2. Analytics check (zero cross-contamination & project deduplication & unassigned posts)
+        $analRes = $this->getJson('/api/social/analytics');
+        $analRes->assertStatus(200);
+
+        $pages = collect($analRes->json('pages'));
+        $pageOne = $pages->firstWhere('account_id', 'fb_page_one');
+        $pageTwo = $pages->firstWhere('account_id', 'fb_page_two');
+        $igSolo = $pages->firstWhere('account_id', 'ig_solo');
+
+        // fb_page_one has 2 posts (100+40 = 140 likes); fb_page_two has ONLY 1 post (40 likes, NO cross-contamination from pageOne!)
+        $this->assertEquals(2, $pageOne['posts_count']);
+        $this->assertEquals(140, $pageOne['total_likes']);
+        $this->assertEquals(1, $pageTwo['posts_count']);
+        $this->assertEquals(40, $pageTwo['total_likes']);
+        // Unassigned-account post is included in ig_solo
+        $this->assertEquals(1, $igSolo['posts_count']);
+        $this->assertEquals(60, $igSolo['total_likes']);
+
+        $projects = collect($analRes->json('projects'));
+        $projAnalytics = $projects->firstWhere('project_id', $projA->id);
+        $this->assertNotNull($projAnalytics);
+        $this->assertEquals(2, $projAnalytics['channels_count']);
+        $this->assertEquals(15000, $projAnalytics['total_followers']);
+        $this->assertEquals(2, $projAnalytics['posts_count']); // deduplicated!
+        $this->assertEquals(140, $projAnalytics['total_likes']); // 100 + 40, NOT 100 + 40 + 40
+    }
+
+    public function test_analytics_returns_refreshed_followers_count_after_sync()
+    {
+        Sanctum::actingAs($this->userA);
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/fb_sync_refresh*' => Http::response([
+                'id' => 'fb_sync_refresh',
+                'followers_count' => 9876,
+            ], 200),
+            'https://graph.facebook.com/*' => Http::response(['data' => []], 200),
+        ]);
+
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_sync_refresh',
+            'account_name' => 'صفحة متجددة',
+            'followers_count' => 100,
+            'access_token' => 'real_token_refresh',
+        ]);
+
+        $res = $this->getJson('/api/social/analytics?platform=facebook');
+        $res->assertStatus(200)
+            ->assertJsonPath('pages.0.followers_count', 9876)
+            ->assertJsonPath('summary.total_followers', 9876);
+        $this->assertNotNull($res->json('pages.0.last_synced_at'));
+    }
+
+    // =========================================================================
+    // 5. Post Lifecycle, Validation & Real API Failure Semantics
+    // =========================================================================
+
+    public function test_update_post_rejects_null_content_and_publishes_with_updated_fields()
+    {
+        Sanctum::actingAs($this->userA);
+
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_upd_page',
+            'account_name' => 'صفحة التحديث',
+            'access_token' => 'real_fb_upd_token',
+        ]);
+
+        $post = SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'المحتوى القديم',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_upd_page'],
+            'status' => 'draft',
+        ]);
+
+        // Null content must return 422 instead of SQL NOT NULL crash
+        $this->putJson("/api/social/posts/{$post->id}", [
+            'content' => null,
+        ])->assertStatus(422);
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/fb_upd_page/feed*' => Http::response(['id' => 'fb_upd_post_777'], 200),
+        ]);
+
+        // Transitioning status to published with new content must send new content
+        $updRes = $this->putJson("/api/social/posts/{$post->id}", [
+            'content' => 'المحتوى المحدث للنشر',
+            'status' => 'published',
+        ]);
+
+        $updRes->assertStatus(200)
+            ->assertJsonPath('status', 'published')
+            ->assertJsonPath('content', 'المحتوى المحدث للنشر')
+            ->assertJsonPath('platform_post_ids.facebook.id', 'fb_upd_post_777');
+
+        Http::assertSent(function ($request) {
+            return str_contains($request->url(), '/fb_upd_page/feed')
+                && ($request['message'] ?? '') === 'المحتوى المحدث للنشر';
+        });
+    }
+
+    public function test_real_facebook_publish_failure_marks_post_failed_without_fake_urls()
+    {
+        Sanctum::actingAs($this->userA);
+
+        SocialAccount::create([
+            'user_id' => $this->userA->id,
+            'platform' => 'facebook',
+            'account_id' => 'fb_fail_page',
+            'account_name' => 'صفحة فاشلة',
+            'access_token' => 'real_invalid_fb_token',
+        ]);
+
+        Http::fake([
+            'https://graph.facebook.com/v21.0/fb_fail_page/feed*' => Http::response([
+                'error' => ['message' => 'Invalid OAuth access token.', 'code' => 190],
+            ], 400),
+        ]);
+
+        // 1. Immediate storePost failure
+        $storeRes = $this->postJson('/api/social/posts', [
+            'content' => 'منشور سيفشل نشره',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_fail_page'],
+            'status' => 'published',
+        ]);
+        $storeRes->assertStatus(201)
+            ->assertJsonPath('status', 'failed');
+        $this->assertNotEmpty($storeRes->json('error_message'));
+        $this->assertEmpty($storeRes->json('platform_post_ids'));
+
+        // 2. publishNow failure returns 422 with { message, post }
+        $draft = SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'مسودة ستفشل عند النشر',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_fail_page'],
+            'status' => 'draft',
+        ]);
+
+        $pubRes = $this->postJson("/api/social/posts/{$draft->id}/publish");
+        $pubRes->assertStatus(422)
+            ->assertJsonPath('post.status', 'failed');
+        $this->assertNotEmpty($pubRes->json('post.error_message'));
+        $this->assertEmpty($pubRes->json('post.platform_post_ids'));
+
+        // 3. processDueScheduledPosts marks past-due post as failed instead of fabricating links
+        $duePost = SocialPost::create([
+            'user_id' => $this->userA->id,
+            'content' => 'مجدول فائت الأوان',
+            'platforms' => ['facebook'],
+            'account_ids' => ['fb_fail_page'],
+            'status' => 'scheduled',
+            'scheduled_at' => now()->subMinutes(10),
+        ]);
+
+        $this->getJson('/api/social/posts')->assertStatus(200);
+        $duePost->refresh();
+        $this->assertEquals('failed', $duePost->status);
+        $this->assertNotEmpty($duePost->error_message);
+        $this->assertEmpty($duePost->platform_post_ids);
+    }
+
+    public function test_instagram_logout_after_facebook_login_keeps_instagram_unauthenticated(): void
+    {
+        Sanctum::actingAs($this->userA);
+
+        // User logs in via Facebook only (no separate Instagram SocialSetting row)
+        $this->postJson('/api/social/oauth/facebook/demo-login')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', true);
+
+        // Instagram falls back to Facebook Meta session initially
+        $this->getJson('/api/social/oauth/instagram/status')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', true);
+
+        // User explicitly logs out of Instagram
+        $this->postJson('/api/social/oauth/instagram/logout')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', false);
+
+        // Instagram must remain unauthenticated on subsequent status and available-pages calls
+        $this->getJson('/api/social/oauth/instagram/status')
+            ->assertStatus(200)
+            ->assertJsonPath('is_authenticated', false);
+
+        $this->getJson('/api/social/available-pages?platform=instagram')
+            ->assertStatus(200)
+            ->assertJsonPath('needs_login', true);
     }
 }
 
