@@ -5519,7 +5519,7 @@ export const store = reactive({
     try {
       const res = await fetch(`${this.apiBase}/access-credentials`, {
         method: 'POST',
-        headers: this.getAuthHeaders(),
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(body)
       })
       if (res.ok) {
@@ -5580,7 +5580,7 @@ export const store = reactive({
     try {
       const res = await fetch(`${this.apiBase}/access-credentials/${numId}`, {
         method: 'PUT',
-        headers: this.getAuthHeaders(),
+        headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(body)
       })
       if (res.ok) {

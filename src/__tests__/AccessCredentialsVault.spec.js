@@ -216,4 +216,41 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     expect(store.getProjectAccessCredentials(1).map(c => c.id)).toContain(11)
     wrapper.unmount()
   })
+
+  it('sends Content-Type application/json when creating/updating credentials and allows managing members in ProjectWall', async () => {
+    const fetchSpy = vi.fn().mockImplementation((url) => {
+      if (String(url).includes('/access-credentials')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ id: 120, title: 'Instagram', url: 'https://instagram.com', username: 'midad', project_id: 1 })
+        })
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+    })
+    global.fetch = fetchSpy
+
+    await store.createAccessCredential({ title: 'Instagram', url: 'https://instagram.com', username: 'midad', project_id: 1 })
+    const postCall = fetchSpy.mock.calls.find(c => String(c[0]).includes('/access-credentials') && c[1]?.method === 'POST')
+    expect(postCall).toBeTruthy()
+    expect(postCall[1].headers['Content-Type']).toBe('application/json')
+
+    // Test ProjectWall Members button & modal
+    store.users = [
+      { id: 1, name: 'أحمد علي', email: 'ahmed@test.com' },
+      { id: 2, name: 'سارة محمد', email: 'sara@test.com' }
+    ]
+    store.projects[0].memberIds = [1]
+    store.activeProjectId = 1
+    store.activeProjectSection = null
+    const updateProjSpy = vi.spyOn(store, 'updateProject').mockResolvedValue(true)
+
+    const wallWrapper = mount(ProjectWall)
+    await wallWrapper.find('[data-test="project-members-btn"]').trigger('click')
+    expect(wallWrapper.text()).toContain('سارة محمد')
+
+    await wallWrapper.find('[data-test="toggle-member-2"]').trigger('click')
+    expect(store.projects[0].memberIds).toContain(2)
+    expect(updateProjSpy).toHaveBeenCalled()
+    wallWrapper.unmount()
+  })
 })

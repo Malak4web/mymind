@@ -73,7 +73,58 @@ const RESOURCE_TYPES = [
 ]
 
 const isModulesSheetOpen = ref(false)
+const isMembersModalOpen = ref(false)
+const memberSearchQuery = ref('')
 const tasksSubView = ref('list') // 'list' | 'kanban'
+
+const projectMemberIds = computed(() =>
+  Array.isArray(project.value?.memberIds) ? project.value.memberIds : []
+)
+
+const filteredUsersForProject = computed(() => {
+  const users = store.users || []
+  const q = memberSearchQuery.value.trim().toLowerCase()
+  if (!q) return users
+  return users.filter(u =>
+    (u.name && u.name.toLowerCase().includes(q)) ||
+    (u.email && u.email.toLowerCase().includes(q)) ||
+    (u.roleName && u.roleName.toLowerCase().includes(q)) ||
+    (u.role?.name && u.role.name.toLowerCase().includes(q))
+  )
+})
+
+const openMembersModal = () => {
+  memberSearchQuery.value = ''
+  isMembersModalOpen.value = true
+  if ((store.users || []).length === 0 && typeof store.loadUsers === 'function') {
+    store.loadUsers()
+  }
+}
+
+const toggleProjectMember = async (userId) => {
+  if (!project.value) return
+  const currentMembers = [...projectMemberIds.value]
+  const idx = currentMembers.indexOf(userId)
+  if (idx > -1) {
+    currentMembers.splice(idx, 1)
+  } else {
+    currentMembers.push(userId)
+  }
+
+  project.value.memberIds = currentMembers
+  const storeProj = (store.projects || []).find(p => p.id === project.value.id)
+  if (storeProj) {
+    storeProj.memberIds = currentMembers
+  }
+
+  await store.updateProject(
+    project.value.id,
+    project.value.name,
+    project.value.description,
+    currentMembers,
+    project.value.categoryId ?? null
+  )
+}
 
 // AI Brief editing state
 const briefDraft = ref('')
@@ -385,6 +436,20 @@ watch(activeSection, (sec) => {
       </div>
 
       <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          @click="openMembersModal"
+          data-test="project-members-btn"
+          class="min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-violet-400 active:scale-95 transition flex items-center gap-1.5 cursor-pointer"
+          title="إدارة أعضاء المشروع"
+        >
+          <span>👥</span>
+          <span class="hidden sm:inline">الأعضاء</span>
+          <span class="px-1.5 py-0.5 rounded-md bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 text-[10px] font-black">
+            {{ projectMemberIds.length }}
+          </span>
+        </button>
+
         <button
           type="button"
           @click="handleCopyAiContext"
@@ -1102,6 +1167,99 @@ watch(activeSection, (sec) => {
         >
           تم
         </button>
+      </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- PROJECT MEMBERS MANAGER MODAL (👥 الأعضاء)                -->
+    <!-- ========================================================= -->
+    <div
+      v-if="isMembersModalOpen"
+      @click.self="isMembersModalOpen = false"
+      class="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="إدارة أعضاء المشروع"
+    >
+      <div class="w-full sm:max-w-md bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-black text-slate-900 dark:text-white flex items-center gap-1.5">
+              <span>👥</span>
+              <span>أعضاء مشروع "{{ project.name }}"</span>
+            </h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              اختر الأشخاص المسموح لهم بالوصول لهذا المشروع ومهامه وبياناته
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="isMembersModalOpen = false"
+            class="w-9 h-9 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 text-lg cursor-pointer shrink-0"
+          >
+            ×
+          </button>
+        </div>
+
+        <input
+          v-model="memberSearchQuery"
+          type="text"
+          placeholder="ابحث بالاسم أو البريد الإلكتروني..."
+          class="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500"
+        />
+
+        <div class="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          <div
+            v-if="filteredUsersForProject.length === 0"
+            class="py-8 text-center text-xs text-slate-400"
+          >
+            لا يوجد مستخدمون مطابقون للبحث. يمكنك إضافة مستخدمين جدد من الإعدادات ⚙️.
+          </div>
+
+          <button
+            v-for="u in filteredUsersForProject"
+            :key="u.id"
+            type="button"
+            :data-test="`toggle-member-${u.id}`"
+            @click="toggleProjectMember(u.id)"
+            :class="[
+              'w-full min-h-[54px] p-3 rounded-2xl border flex items-center justify-between gap-3 text-right transition cursor-pointer',
+              projectMemberIds.includes(u.id)
+                ? 'border-violet-500 bg-violet-50/70 dark:bg-violet-950/40'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+            ]"
+          >
+            <div class="min-w-0">
+              <div class="text-sm font-extrabold text-slate-900 dark:text-white truncate">{{ u.name }}</div>
+              <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {{ u.email || u.roleName || u.role?.name || 'عضو' }}
+              </div>
+            </div>
+            <span
+              :class="[
+                'px-3 py-1 rounded-xl text-xs font-extrabold shrink-0 transition',
+                projectMemberIds.includes(u.id)
+                  ? 'bg-violet-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+              ]"
+            >
+              {{ projectMemberIds.includes(u.id) ? '✓ مضاف' : '+ إضافة' }}
+            </span>
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <span class="text-xs font-bold text-slate-500 dark:text-slate-400">
+            إجمالي الأعضاء: <strong class="text-violet-600 dark:text-violet-400">{{ projectMemberIds.length }}</strong>
+          </span>
+          <button
+            type="button"
+            @click="isMembersModalOpen = false"
+            class="min-h-[42px] px-6 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs sm:text-sm font-bold cursor-pointer"
+          >
+            تم
+          </button>
+        </div>
       </div>
     </div>
   </div>
