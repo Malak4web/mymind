@@ -9,21 +9,6 @@ const props = defineProps({
   }
 })
 
-const CATEGORIES = [
-  { id: 'website', label: 'موقع / لوحة تحكم', icon: '🌐', badge: 'bg-sky-50 text-sky-700 border-sky-200/70 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/50' },
-  { id: 'hosting', label: 'استضافة / سيرفر', icon: '🖥️', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200/70 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/50' },
-  { id: 'email', label: 'بريد إلكتروني', icon: '📧', badge: 'bg-amber-50 text-amber-700 border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/50' },
-  { id: 'social', label: 'سوشيال ميديا', icon: '📱', badge: 'bg-rose-50 text-rose-700 border-rose-200/70 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/50' },
-  { id: 'database', label: 'قاعدة بيانات', icon: '🗄️', badge: 'bg-purple-50 text-purple-700 border-purple-200/70 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800/50' },
-  { id: 'api', label: 'API / مفاتيح', icon: '🔑', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/50' },
-  { id: 'domain', label: 'دومين / DNS', icon: '🌍', badge: 'bg-teal-50 text-teal-700 border-teal-200/70 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800/50' },
-  { id: 'other', label: 'أخرى', icon: '📁', badge: 'bg-slate-100 text-slate-700 border-slate-200/70 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700' },
-]
-
-const getCategoryMeta = (catId) => {
-  return CATEGORIES.find(c => c.id === catId) || CATEGORIES[CATEGORIES.length - 1]
-}
-
 const isProjectScoped = computed(() => props.projectId !== null && props.projectId !== undefined && props.projectId !== '')
 const scopedProjectIdNum = computed(() => isProjectScoped.value ? Number(props.projectId) : null)
 
@@ -37,7 +22,6 @@ const currentProject = computed(() =>
 
 // Filters & View state
 const searchQuery = ref('')
-const selectedCategory = ref('all')
 const selectedProjectFilter = ref('all') // 'all' | 'unassigned' | projectId (global mode only)
 const groupByProject = ref(true)
 const showUnassignedLinker = ref(false)
@@ -56,11 +40,9 @@ const linkingId = ref(null)
 
 const form = ref({
   title: '',
-  project_id: '',
-  category: 'website',
+  project_id: null,
   url: '',
   username: '',
-  email: '',
   password: '',
   notes: '',
   is_pinned: false,
@@ -85,6 +67,63 @@ const getCredentialProjectIcon = (cred) => {
 
 const allCredentials = computed(() => store.accessCredentials || [])
 
+const formatSafeUrl = (url) => {
+  if (!url) return ''
+  const trimmed = url.trim()
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://${trimmed}`
+}
+
+const extractHostLabel = (url) => {
+  if (!url) return ''
+  try {
+    const parsed = new URL(formatSafeUrl(url))
+    return parsed.hostname.replace(/^www\./i, '')
+  } catch {
+    return url.trim()
+  }
+}
+
+// Unique previous links list for 1-click quick fill when adding/editing credentials
+const previousLinks = computed(() => {
+  const seen = new Map()
+  for (const cred of allCredentials.value) {
+    const rawUrl = (cred.url || '').trim()
+    if (!rawUrl) continue
+    const normalized = rawUrl.toLowerCase().replace(/\/+$/, '')
+    if (!seen.has(normalized)) {
+      seen.set(normalized, {
+        url: rawUrl,
+        host: extractHostLabel(rawUrl),
+        title: cred.title || extractHostLabel(rawUrl),
+        count: 1,
+      })
+    } else {
+      seen.get(normalized).count++
+    }
+  }
+  return Array.from(seen.values()).sort((a, b) => b.count - a.count)
+})
+
+const filteredPreviousLinks = computed(() => {
+  const q = (form.value.url || '').trim().toLowerCase()
+  if (!q) return previousLinks.value.slice(0, 12)
+  return previousLinks.value
+    .filter(item =>
+      item.url.toLowerCase().includes(q) ||
+      item.host.toLowerCase().includes(q) ||
+      item.title.toLowerCase().includes(q)
+    )
+    .slice(0, 12)
+})
+
+const applyPreviousLink = (item) => {
+  form.value.url = item.url
+  if (!form.value.title.trim()) {
+    form.value.title = item.title
+  }
+}
+
 const baseCredentials = computed(() => {
   if (isProjectScoped.value) {
     return allCredentials.value.filter(c => Number(c.project_id) === scopedProjectIdNum.value)
@@ -99,25 +138,20 @@ const baseCredentials = computed(() => {
 })
 
 const filteredCredentials = computed(() => {
-  let list = baseCredentials.value
-  if (selectedCategory.value !== 'all') {
-    list = list.filter(c => (c.category || 'website') === selectedCategory.value)
-  }
+  const list = baseCredentials.value
   const q = searchQuery.value.trim().toLowerCase()
-  if (q) {
-    list = list.filter(c => {
-      const projName = (getCredentialProjectName(c) || '').toLowerCase()
-      return (
-        (c.title || '').toLowerCase().includes(q) ||
-        (c.url || '').toLowerCase().includes(q) ||
-        (c.username || '').toLowerCase().includes(q) ||
-        (c.email || '').toLowerCase().includes(q) ||
-        (c.notes || '').toLowerCase().includes(q) ||
-        projName.includes(q)
-      )
-    })
-  }
-  return list
+  if (!q) return list
+  return list.filter(c => {
+    const projName = (getCredentialProjectName(c) || '').toLowerCase()
+    return (
+      (c.title || '').toLowerCase().includes(q) ||
+      (c.url || '').toLowerCase().includes(q) ||
+      (c.username || '').toLowerCase().includes(q) ||
+      (c.email || '').toLowerCase().includes(q) ||
+      (c.notes || '').toLowerCase().includes(q) ||
+      projName.includes(q)
+    )
+  })
 })
 
 const unassignedCredentials = computed(() =>
@@ -145,7 +179,6 @@ const groupedCredentials = computed(() => {
     }
     groups.get(key).items.push(cred)
   }
-  // Put linked projects first, unassigned last
   return Array.from(groups.values()).sort((a, b) => {
     if (a.projectId === null && b.projectId !== null) return 1
     if (a.projectId !== null && b.projectId === null) return -1
@@ -153,11 +186,8 @@ const groupedCredentials = computed(() => {
   })
 })
 
-const formatSafeUrl = (url) => {
-  if (!url) return ''
-  const trimmed = url.trim()
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  return `https://${trimmed}`
+const getProjectCredCount = (projectId) => {
+  return allCredentials.value.filter(c => Number(c.project_id) === Number(projectId)).length
 }
 
 const isPasswordRevealed = (id) => revealedIds.value.has(id)
@@ -222,22 +252,20 @@ const generateStrongPassword = () => {
 const openCreateModal = (presetProjectId = null) => {
   editingId.value = null
   showFormPassword.value = false
-  let defaultProj = ''
+  let defaultProj = null
   if (presetProjectId !== null && presetProjectId !== undefined) {
-    defaultProj = String(presetProjectId)
+    defaultProj = Number(presetProjectId)
   } else if (isProjectScoped.value) {
-    defaultProj = String(scopedProjectIdNum.value)
+    defaultProj = scopedProjectIdNum.value
   } else if (selectedProjectFilter.value !== 'all' && selectedProjectFilter.value !== 'unassigned') {
-    defaultProj = String(selectedProjectFilter.value)
+    defaultProj = Number(selectedProjectFilter.value)
   }
 
   form.value = {
     title: '',
     project_id: defaultProj,
-    category: selectedCategory.value !== 'all' ? selectedCategory.value : 'website',
     url: '',
     username: '',
-    email: '',
     password: '',
     notes: '',
     is_pinned: false,
@@ -250,11 +278,9 @@ const openEditModal = (cred) => {
   showFormPassword.value = false
   form.value = {
     title: cred.title || '',
-    project_id: cred.project_id ? String(cred.project_id) : '',
-    category: cred.category || 'website',
+    project_id: cred.project_id ? Number(cred.project_id) : null,
     url: cred.url || '',
-    username: cred.username || '',
-    email: cred.email || '',
+    username: cred.username || cred.email || '',
     password: cred.password || '',
     notes: cred.notes || '',
     is_pinned: Boolean(cred.is_pinned),
@@ -267,17 +293,28 @@ const closeModal = () => {
   editingId.value = null
 }
 
+const canSubmitForm = computed(() => {
+  return Boolean(
+    form.value.title.trim() ||
+    form.value.url.trim() ||
+    form.value.username.trim()
+  )
+})
+
 const handleSubmit = async () => {
-  if (!form.value.title.trim() || isSaving.value) return
+  if (!canSubmitForm.value || isSaving.value) return
   isSaving.value = true
   try {
+    const derivedTitle = form.value.title.trim()
+      || (form.value.url.trim() ? extractHostLabel(form.value.url.trim()) : '')
+      || form.value.username.trim()
+
     const payload = {
-      title: form.value.title.trim(),
+      title: derivedTitle,
       project_id: form.value.project_id ? Number(form.value.project_id) : null,
-      category: form.value.category || 'website',
+      category: 'website',
       url: form.value.url.trim() || null,
       username: form.value.username.trim() || null,
-      email: form.value.email.trim() || null,
       password: form.value.password || null,
       notes: form.value.notes.trim() || null,
       is_pinned: Boolean(form.value.is_pinned),
@@ -378,8 +415,8 @@ onUnmounted(() => {
             <p class="text-xs text-slate-500 dark:text-slate-400">
               {{
                 isProjectScoped
-                  ? 'كل حسابات الدخول والروابط والمفاتيح الخاصة بهذا المشروع منظمة ومشفرة'
-                  : 'أضف بيانات الدخول لأي موقع أو حساب واربطها بالمشروع المناسب لتسمع فيه مباشرة'
+                  ? 'يوزر نيم وباسورد ولينك لكل حساب — انسخ أو افتح أي رابط بضغطة واحدة'
+                  : 'أضف بيانات الدخول لأي موقع واربطها بالمشروع المناسب لتسمع فيه مباشرة'
               }}
             </p>
           </div>
@@ -432,7 +469,7 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Search + Project Filter + View Toggle -->
+      <!-- Search + View Toggle -->
       <div class="flex flex-col md:flex-row gap-2.5">
         <div class="relative flex-1">
           <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -441,23 +478,10 @@ onUnmounted(() => {
           <input
             v-model="searchQuery"
             type="text"
-            placeholder="ابحث بالاسم، الرابط، اسم المستخدم، الإيميل أو المشروع..."
+            placeholder="ابحث بالاسم، الرابط، اليوزر نيم أو المشروع..."
             class="w-full min-h-[42px] pr-10 pl-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
         </div>
-
-        <select
-          v-if="!isProjectScoped"
-          v-model="selectedProjectFilter"
-          aria-label="تصفية حسب المشروع"
-          class="min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-teal-500"
-        >
-          <option value="all">📁 كل المشاريع ({{ allCredentials.length }})</option>
-          <option value="unassigned">🌐 بدون مشروع ({{ unassignedCredentials.length }})</option>
-          <option v-for="proj in activeProjects" :key="proj.id" :value="String(proj.id)">
-            {{ proj.icon || '📁' }} {{ proj.name }}
-          </option>
-        </select>
 
         <div v-if="!isProjectScoped && selectedProjectFilter === 'all'" class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0 self-start md:self-auto">
           <button
@@ -483,34 +507,47 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Category Filter Pills -->
-      <div class="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
+      <!-- Project Filter Pills (Global Mode - No Dropdowns) -->
+      <div v-if="!isProjectScoped" class="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
         <button
           type="button"
-          @click="selectedCategory = 'all'"
+          @click="selectedProjectFilter = 'all'"
           :class="[
             'min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border',
-            selectedCategory === 'all'
+            selectedProjectFilter === 'all'
               ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
               : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-700/70 hover:border-teal-400'
           ]"
         >
-          الكل ({{ baseCredentials.length }})
+          الكل ({{ allCredentials.length }})
         </button>
         <button
-          v-for="cat in CATEGORIES"
-          :key="cat.id"
           type="button"
-          @click="selectedCategory = cat.id"
+          @click="selectedProjectFilter = 'unassigned'"
           :class="[
-            'min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border flex items-center gap-1.5',
-            selectedCategory === cat.id
+            'min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border',
+            selectedProjectFilter === 'unassigned'
               ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
               : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-700/70 hover:border-teal-400'
           ]"
         >
-          <span>{{ cat.icon }}</span>
-          <span>{{ cat.label }}</span>
+          🌐 بدون مشروع ({{ unassignedCredentials.length }})
+        </button>
+        <button
+          v-for="proj in activeProjects"
+          :key="proj.id"
+          type="button"
+          @click="selectedProjectFilter = String(proj.id)"
+          :class="[
+            'min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer border flex items-center gap-1',
+            selectedProjectFilter === String(proj.id)
+              ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+              : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200/70 dark:border-slate-700/70 hover:border-teal-400'
+          ]"
+        >
+          <span>{{ proj.icon || '📁' }}</span>
+          <span>{{ proj.name }}</span>
+          <span class="opacity-75">({{ getProjectCredCount(proj.id) }})</span>
         </button>
       </div>
     </section>
@@ -541,10 +578,10 @@ onUnmounted(() => {
           class="bg-white dark:bg-slate-900 rounded-2xl p-3 border border-amber-200/70 dark:border-amber-800/50 flex items-center justify-between gap-2"
         >
           <div class="flex items-center gap-2.5 min-w-0">
-            <span class="text-lg shrink-0">{{ getCategoryMeta(cred.category).icon }}</span>
+            <span class="text-lg shrink-0">🔑</span>
             <div class="min-w-0">
               <div class="text-xs font-black text-slate-900 dark:text-white truncate">{{ cred.title }}</div>
-              <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate">{{ cred.username || cred.email || cred.url || getCategoryMeta(cred.category).label }}</div>
+              <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate" dir="ltr">{{ cred.username || cred.url }}</div>
             </div>
           </div>
           <button
@@ -569,13 +606,13 @@ onUnmounted(() => {
       </div>
       <div class="space-y-1">
         <h3 class="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-          {{ searchQuery || selectedCategory !== 'all' ? 'مفيش نتائج مطابقة للبحث' : 'مفيش بيانات وصول محفوظة لسه' }}
+          {{ searchQuery ? 'مفيش نتائج مطابقة للبحث' : 'مفيش بيانات وصول محفوظة لسه' }}
         </h3>
         <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
           {{
             isProjectScoped
-              ? 'احفظ هنا حسابات الاستضافة، لوحة التحكم، الدومين، الإيميلات أو مفاتيح الـ API الخاصة بالمشروع عشان توصلها في ثانية.'
-              : 'ابدأ بإضافة بيانات الدخول لأي موقع أو حساب واربطه بالمشروع المناسب — هيسمع فيه فوراً.'
+              ? 'احفظ هنا اليوزر نيم والباسورد واللينك لكل موقع أو حساب خاص بالمشروع عشان تنسخهم أو تفتحهم بضغطة واحدة.'
+              : 'ابدأ بإضافة اليوزر نيم والباسورد واللينك واربطهم بالمشروع المناسب — هيسمع فيه فوراً.'
           }}
         </p>
       </div>
@@ -628,161 +665,159 @@ onUnmounted(() => {
           <article
             v-for="cred in group.items"
             :key="cred.id"
-            class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs hover:shadow-md transition space-y-3 flex flex-col justify-between"
+            class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs hover:shadow-md transition space-y-3"
           >
-            <div class="space-y-3">
-              <!-- Card Header -->
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-lg shrink-0">
-                    {{ getCategoryMeta(cred.category).icon }}
-                  </span>
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-1.5">
-                      <h4 class="text-sm font-black text-slate-900 dark:text-white truncate">{{ cred.title }}</h4>
-                      <span v-if="cred.is_pinned" class="text-xs" title="مثبّت">📌</span>
-                    </div>
-                    <span :class="['inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border mt-0.5', getCategoryMeta(cred.category).badge]">
-                      {{ getCategoryMeta(cred.category).label }}
-                    </span>
+            <!-- Card Header -->
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <span class="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400 flex items-center justify-center text-base shrink-0">
+                  🔑
+                </span>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <h4 class="text-sm font-black text-slate-900 dark:text-white truncate">{{ cred.title }}</h4>
+                    <span v-if="cred.is_pinned" class="text-xs" title="مثبّت">📌</span>
                   </div>
-                </div>
-
-                <div class="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    @click="togglePin(cred)"
-                    :class="[
-                      'w-8 h-8 rounded-lg flex items-center justify-center text-xs transition cursor-pointer',
-                      cred.is_pinned ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-amber-600'
-                    ]"
-                    title="تثبيت"
+                  <a
+                    v-if="cred.url"
+                    :href="formatSafeUrl(cred.url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline truncate block"
+                    dir="ltr"
                   >
-                    📌
-                  </button>
-                  <button
-                    type="button"
-                    @click="openEditModal(cred)"
-                    class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-teal-600 flex items-center justify-center text-xs transition cursor-pointer"
-                    title="تعديل"
-                  >
-                    ✏️
-                  </button>
-                  <button
-                    type="button"
-                    @click="handleDelete(cred)"
-                    class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center text-xs transition cursor-pointer"
-                    title="حذف"
-                  >
-                    🗑️
-                  </button>
+                    {{ extractHostLabel(cred.url) }} ↗
+                  </a>
                 </div>
               </div>
 
-              <!-- Credential Fields -->
-              <div class="space-y-1.5 text-xs">
-                <!-- URL -->
-                <div v-if="cred.url" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="text-slate-400 shrink-0">🔗</span>
-                    <a
-                      :href="formatSafeUrl(cred.url)"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="font-semibold text-teal-700 dark:text-teal-400 hover:underline truncate"
-                      dir="ltr"
-                    >
-                      {{ cred.url }}
-                    </a>
-                  </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  @click="togglePin(cred)"
+                  :class="[
+                    'w-8 h-8 rounded-lg flex items-center justify-center text-xs transition cursor-pointer',
+                    cred.is_pinned ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-amber-600'
+                  ]"
+                  title="تثبيت"
+                >
+                  📌
+                </button>
+                <button
+                  type="button"
+                  @click="openEditModal(cred)"
+                  class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-teal-600 flex items-center justify-center text-xs transition cursor-pointer"
+                  title="تعديل"
+                >
+                  ✏️
+                </button>
+                <button
+                  type="button"
+                  @click="handleDelete(cred)"
+                  class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center text-xs transition cursor-pointer"
+                  title="حذف"
+                >
+                  🗑️
+                </button>
+              </div>
+            </div>
+
+            <!-- 3 Core Rows: Link, Username, Password (All 1-click Copy + 1-click Open Link) -->
+            <div class="space-y-1.5 text-xs">
+              <!-- Link Row -->
+              <div v-if="cred.url" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <a
+                  :href="formatSafeUrl(cred.url)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-test="credential-link-open"
+                  class="flex items-center gap-1.5 min-w-0 flex-1 text-teal-700 dark:text-teal-400 hover:underline font-semibold"
+                  title="اضغط لفتح الرابط مباشرة"
+                >
+                  <span class="shrink-0">🔗</span>
+                  <span class="truncate" dir="ltr">{{ cred.url }}</span>
+                </a>
+                <div class="flex items-center gap-1 shrink-0">
+                  <a
+                    :href="formatSafeUrl(cred.url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="px-2 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-[10px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 transition"
+                    title="فتح الرابط"
+                  >
+                    فتح ↗
+                  </a>
                   <button
                     type="button"
+                    data-test="copy-url-btn"
                     @click="copyValue(cred.url, `url-${cred.id}`, 'الرابط')"
-                    class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
+                    class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
                   >
                     {{ copiedKey === `url-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
                   </button>
                 </div>
-
-                <!-- Username -->
-                <div v-if="cred.username" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="text-slate-400 shrink-0">👤</span>
-                    <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.username }}</span>
-                  </div>
-                  <button
-                    type="button"
-                    @click="copyValue(cred.username, `user-${cred.id}`, 'اسم المستخدم')"
-                    class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
-                  >
-                    {{ copiedKey === `user-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-                  </button>
-                </div>
-
-                <!-- Email -->
-                <div v-if="cred.email" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="text-slate-400 shrink-0">📧</span>
-                    <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.email }}</span>
-                  </div>
-                  <button
-                    type="button"
-                    @click="copyValue(cred.email, `email-${cred.id}`, 'البريد الإلكتروني')"
-                    class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
-                  >
-                    {{ copiedKey === `email-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-                  </button>
-                </div>
-
-                <!-- Password -->
-                <div v-if="cred.password" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="text-slate-400 shrink-0">🔑</span>
-                    <span class="font-mono font-bold text-slate-800 dark:text-slate-100 truncate" dir="ltr">
-                      {{ isPasswordRevealed(cred.id) ? cred.password : '••••••••••••' }}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      @click="toggleRevealPassword(cred.id)"
-                      class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
-                      :title="isPasswordRevealed(cred.id) ? 'إخفاء' : 'إظهار'"
-                    >
-                      {{ isPasswordRevealed(cred.id) ? '🙈 إخفاء' : '👁️ إظهار' }}
-                    </button>
-                    <button
-                      type="button"
-                      @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
-                      class="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold hover:bg-teal-700 cursor-pointer"
-                    >
-                      {{ copiedKey === `pass-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Notes -->
-                <p v-if="cred.notes" class="text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/40 rounded-xl p-2.5 whitespace-pre-wrap leading-relaxed">
-                  {{ cred.notes }}
-                </p>
               </div>
-            </div>
 
-            <!-- Quick Project Assignment Footer (Global Mode) -->
-            <div class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-              <span class="text-[10px] font-bold text-slate-400">المشروع المرتبط:</span>
-              <select
-                :value="cred.project_id ? String(cred.project_id) : ''"
-                @change="handleQuickProjectChange(cred, $event.target.value)"
-                :disabled="linkingId === cred.id"
-                aria-label="تغيير المشروع المرتبط"
-                class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 max-w-[200px]"
+              <!-- Username Row (click text or button to copy in 1 click) -->
+              <div
+                v-if="cred.username || cred.email"
+                class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60"
               >
-                <option value="">🌐 بدون مشروع (عام)</option>
-                <option v-for="proj in activeProjects" :key="proj.id" :value="String(proj.id)">
-                  {{ proj.icon || '📁' }} {{ proj.name }}
-                </option>
-              </select>
+                <button
+                  type="button"
+                  @click="copyValue(cred.username || cred.email, `user-${cred.id}`, 'اسم المستخدم')"
+                  class="flex items-center gap-1.5 min-w-0 flex-1 text-right cursor-pointer hover:text-teal-600 dark:hover:text-teal-400 transition"
+                  title="اضغط لنسخ اسم المستخدم"
+                >
+                  <span class="text-slate-400 shrink-0">👤</span>
+                  <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.username || cred.email }}</span>
+                </button>
+                <button
+                  type="button"
+                  data-test="copy-username-btn"
+                  @click="copyValue(cred.username || cred.email, `user-${cred.id}`, 'اسم المستخدم')"
+                  class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
+                >
+                  {{ copiedKey === `user-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
+                </button>
+              </div>
+
+              <!-- Password Row (1-click copy + reveal toggle) -->
+              <div v-if="cred.password" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+                <button
+                  type="button"
+                  @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
+                  class="flex items-center gap-1.5 min-w-0 flex-1 text-right cursor-pointer"
+                  title="اضغط لنسخ كلمة المرور مباشرة"
+                >
+                  <span class="text-slate-400 shrink-0">🔑</span>
+                  <span class="font-mono font-bold text-slate-800 dark:text-slate-100 truncate" dir="ltr">
+                    {{ isPasswordRevealed(cred.id) ? cred.password : '••••••••••••' }}
+                  </span>
+                </button>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    @click="toggleRevealPassword(cred.id)"
+                    class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
+                  >
+                    {{ isPasswordRevealed(cred.id) ? '🙈 إخفاء' : '👁️ إظهار' }}
+                  </button>
+                  <button
+                    type="button"
+                    data-test="copy-password-btn"
+                    @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
+                    class="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold hover:bg-teal-700 cursor-pointer"
+                  >
+                    {{ copiedKey === `pass-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- Notes -->
+              <p v-if="cred.notes" class="text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/40 rounded-xl p-2.5 whitespace-pre-wrap leading-relaxed">
+                {{ cred.notes }}
+              </p>
             </div>
           </article>
         </div>
@@ -794,170 +829,174 @@ onUnmounted(() => {
       <article
         v-for="cred in filteredCredentials"
         :key="cred.id"
-        class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs hover:shadow-md transition space-y-3 flex flex-col justify-between"
+        class="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 shadow-xs hover:shadow-md transition space-y-3"
       >
-        <div class="space-y-3">
-          <!-- Card Header -->
-          <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <span class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-lg shrink-0">
-                {{ getCategoryMeta(cred.category).icon }}
-              </span>
-              <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
-                  <h4 class="text-sm font-black text-slate-900 dark:text-white truncate">{{ cred.title }}</h4>
-                  <span v-if="cred.is_pinned" class="text-xs" title="مثبّت">📌</span>
-                </div>
-                <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
-                  <span :class="['inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold border', getCategoryMeta(cred.category).badge]">
-                    {{ getCategoryMeta(cred.category).label }}
-                  </span>
-                  <button
-                    v-if="!isProjectScoped && cred.project_id"
-                    type="button"
-                    @click="jumpToProjectAccess(cred.project_id)"
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border border-violet-200/70 dark:border-violet-800/50 hover:bg-violet-100 cursor-pointer"
-                  >
-                    <span>{{ getCredentialProjectIcon(cred) }}</span>
-                    <span class="truncate max-w-[120px]">{{ getCredentialProjectName(cred) }}</span>
-                  </button>
-                </div>
+        <!-- Card Header -->
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400 flex items-center justify-center text-base shrink-0">
+              🔑
+            </span>
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <h4 class="text-sm font-black text-slate-900 dark:text-white truncate">{{ cred.title }}</h4>
+                <span v-if="cred.is_pinned" class="text-xs" title="مثبّت">📌</span>
               </div>
-            </div>
-
-            <div class="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                @click="togglePin(cred)"
-                :class="[
-                  'w-8 h-8 rounded-lg flex items-center justify-center text-xs transition cursor-pointer',
-                  cred.is_pinned ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-amber-600'
-                ]"
-                title="تثبيت"
-              >
-                📌
-              </button>
-              <button
-                type="button"
-                @click="openEditModal(cred)"
-                class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-teal-600 flex items-center justify-center text-xs transition cursor-pointer"
-                title="تعديل"
-              >
-                ✏️
-              </button>
-              <button
-                type="button"
-                @click="handleDelete(cred)"
-                class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center text-xs transition cursor-pointer"
-                title="حذف"
-              >
-                🗑️
-              </button>
-            </div>
-          </div>
-
-          <!-- Credential Fields -->
-          <div class="space-y-1.5 text-xs">
-            <div v-if="cred.url" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-slate-400 shrink-0">🔗</span>
+              <div class="flex items-center gap-1.5 flex-wrap mt-0.5">
+                <button
+                  v-if="!isProjectScoped && cred.project_id"
+                  type="button"
+                  @click="jumpToProjectAccess(cred.project_id)"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border border-violet-200/70 dark:border-violet-800/50 hover:bg-violet-100 cursor-pointer"
+                >
+                  <span>{{ getCredentialProjectIcon(cred) }}</span>
+                  <span class="truncate max-w-[120px]">{{ getCredentialProjectName(cred) }}</span>
+                </button>
                 <a
+                  v-if="cred.url"
                   :href="formatSafeUrl(cred.url)"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="font-semibold text-teal-700 dark:text-teal-400 hover:underline truncate"
+                  class="text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:underline truncate"
                   dir="ltr"
                 >
-                  {{ cred.url }}
+                  {{ extractHostLabel(cred.url) }} ↗
                 </a>
               </div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              @click="togglePin(cred)"
+              :class="[
+                'w-8 h-8 rounded-lg flex items-center justify-center text-xs transition cursor-pointer',
+                cred.is_pinned ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-amber-600'
+              ]"
+              title="تثبيت"
+            >
+              📌
+            </button>
+            <button
+              type="button"
+              @click="openEditModal(cred)"
+              class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-teal-600 flex items-center justify-center text-xs transition cursor-pointer"
+              title="تعديل"
+            >
+              ✏️
+            </button>
+            <button
+              type="button"
+              @click="handleDelete(cred)"
+              class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-rose-600 flex items-center justify-center text-xs transition cursor-pointer"
+              title="حذف"
+            >
+              🗑️
+            </button>
+          </div>
+        </div>
+
+        <!-- 3 Core Rows: Link, Username, Password -->
+        <div class="space-y-1.5 text-xs">
+          <!-- Link Row -->
+          <div v-if="cred.url" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+            <a
+              :href="formatSafeUrl(cred.url)"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-test="credential-link-open"
+              class="flex items-center gap-1.5 min-w-0 flex-1 text-teal-700 dark:text-teal-400 hover:underline font-semibold"
+              title="اضغط لفتح الرابط مباشرة"
+            >
+              <span class="shrink-0">🔗</span>
+              <span class="truncate" dir="ltr">{{ cred.url }}</span>
+            </a>
+            <div class="flex items-center gap-1 shrink-0">
+              <a
+                :href="formatSafeUrl(cred.url)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="px-2 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-[10px] font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-100 transition"
+                title="فتح الرابط"
+              >
+                فتح ↗
+              </a>
               <button
                 type="button"
+                data-test="copy-url-btn"
                 @click="copyValue(cred.url, `url-${cred.id}`, 'الرابط')"
-                class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
+                class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
               >
                 {{ copiedKey === `url-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
               </button>
             </div>
-
-            <div v-if="cred.username" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-slate-400 shrink-0">👤</span>
-                <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.username }}</span>
-              </div>
-              <button
-                type="button"
-                @click="copyValue(cred.username, `user-${cred.id}`, 'اسم المستخدم')"
-                class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
-              >
-                {{ copiedKey === `user-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-              </button>
-            </div>
-
-            <div v-if="cred.email" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-slate-400 shrink-0">📧</span>
-                <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.email }}</span>
-              </div>
-              <button
-                type="button"
-                @click="copyValue(cred.email, `email-${cred.id}`, 'البريد الإلكتروني')"
-                class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
-              >
-                {{ copiedKey === `email-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-              </button>
-            </div>
-
-            <div v-if="cred.password" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span class="text-slate-400 shrink-0">🔑</span>
-                <span class="font-mono font-bold text-slate-800 dark:text-slate-100 truncate" dir="ltr">
-                  {{ isPasswordRevealed(cred.id) ? cred.password : '••••••••••••' }}
-                </span>
-              </div>
-              <div class="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  @click="toggleRevealPassword(cred.id)"
-                  class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
-                >
-                  {{ isPasswordRevealed(cred.id) ? '🙈 إخفاء' : '👁️ إظهار' }}
-                </button>
-                <button
-                  type="button"
-                  @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
-                  class="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold hover:bg-teal-700 cursor-pointer"
-                >
-                  {{ copiedKey === `pass-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
-                </button>
-              </div>
-            </div>
-
-            <p v-if="cred.notes" class="text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/40 rounded-xl p-2.5 whitespace-pre-wrap leading-relaxed">
-              {{ cred.notes }}
-            </p>
           </div>
-        </div>
 
-        <div v-if="!isProjectScoped" class="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-          <span class="text-[10px] font-bold text-slate-400">المشروع المرتبط:</span>
-          <select
-            :value="cred.project_id ? String(cred.project_id) : ''"
-            @change="handleQuickProjectChange(cred, $event.target.value)"
-            :disabled="linkingId === cred.id"
-            aria-label="تغيير المشروع المرتبط"
-            class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 max-w-[200px]"
+          <!-- Username Row -->
+          <div
+            v-if="cred.username || cred.email"
+            class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60"
           >
-            <option value="">🌐 بدون مشروع (عام)</option>
-            <option v-for="proj in activeProjects" :key="proj.id" :value="String(proj.id)">
-              {{ proj.icon || '📁' }} {{ proj.name }}
-            </option>
-          </select>
+            <button
+              type="button"
+              @click="copyValue(cred.username || cred.email, `user-${cred.id}`, 'اسم المستخدم')"
+              class="flex items-center gap-1.5 min-w-0 flex-1 text-right cursor-pointer hover:text-teal-600 dark:hover:text-teal-400 transition"
+              title="اضغط لنسخ اسم المستخدم"
+            >
+              <span class="text-slate-400 shrink-0">👤</span>
+              <span class="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate" dir="ltr">{{ cred.username || cred.email }}</span>
+            </button>
+            <button
+              type="button"
+              data-test="copy-username-btn"
+              @click="copyValue(cred.username || cred.email, `user-${cred.id}`, 'اسم المستخدم')"
+              class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer shrink-0"
+            >
+              {{ copiedKey === `user-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
+            </button>
+          </div>
+
+          <!-- Password Row -->
+          <div v-if="cred.password" class="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+            <button
+              type="button"
+              @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
+              class="flex items-center gap-1.5 min-w-0 flex-1 text-right cursor-pointer"
+              title="اضغط لنسخ كلمة المرور مباشرة"
+            >
+              <span class="text-slate-400 shrink-0">🔑</span>
+              <span class="font-mono font-bold text-slate-800 dark:text-slate-100 truncate" dir="ltr">
+                {{ isPasswordRevealed(cred.id) ? cred.password : '••••••••••••' }}
+              </span>
+            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                @click="toggleRevealPassword(cred.id)"
+                class="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-teal-400 cursor-pointer"
+              >
+                {{ isPasswordRevealed(cred.id) ? '🙈 إخفاء' : '👁️ إظهار' }}
+              </button>
+              <button
+                type="button"
+                data-test="copy-password-btn"
+                @click="copyValue(cred.password, `pass-${cred.id}`, 'كلمة المرور')"
+                class="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold hover:bg-teal-700 cursor-pointer"
+              >
+                {{ copiedKey === `pass-${cred.id}` ? '✓ نُسخ' : 'نسخ' }}
+              </button>
+            </div>
+          </div>
+
+          <p v-if="cred.notes" class="text-[11px] text-slate-600 dark:text-slate-300 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/40 rounded-xl p-2.5 whitespace-pre-wrap leading-relaxed">
+            {{ cred.notes }}
+          </p>
         </div>
       </article>
     </div>
 
-    <!-- Add / Edit Credential Modal -->
+    <!-- Add / Edit Credential Modal (Streamlined: Link + Previous Links List, Username, Password, Project Chips) -->
     <div
       v-if="isModalOpen"
       @click.self="closeModal"
@@ -986,110 +1025,122 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div class="space-y-3">
-          <!-- Linked Project Selector -->
+        <div class="space-y-3.5">
+          <!-- Linked Project Chips (No Dropdown) -->
           <div>
-            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1.5">
               المشروع المرتبط
             </label>
-            <select
-              v-model="form.project_id"
-              data-test="credential-project-select"
-              class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
-            >
-              <option value="">🌐 بدون مشروع (حساب عام)</option>
-              <option v-for="proj in activeProjects" :key="proj.id" :value="String(proj.id)">
-                {{ proj.icon || '📁' }} {{ proj.name }}
-              </option>
-            </select>
-          </div>
-
-          <!-- Title & Category -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-                اسم الموقع أو الحساب <span class="text-rose-500">*</span>
-              </label>
-              <input
-                v-model="form.title"
-                type="text"
-                required
-                data-test="credential-title-input"
-                placeholder="مثال: لوحة Hostinger، WordPress Admin"
-                class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-            </div>
-
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-                التصنيف
-              </label>
-              <select
-                v-model="form.category"
-                class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+            <div class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-1">
+              <button
+                type="button"
+                data-test="project-chip-none"
+                @click="form.project_id = null"
+                :class="[
+                  'min-h-[34px] px-3 rounded-xl text-xs font-bold border transition cursor-pointer',
+                  form.project_id === null
+                    ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-400'
+                ]"
               >
-                <option v-for="cat in CATEGORIES" :key="cat.id" :value="cat.id">
-                  {{ cat.icon }} {{ cat.label }}
-                </option>
-              </select>
+                🌐 عام (بدون مشروع)
+              </button>
+              <button
+                v-for="proj in activeProjects"
+                :key="proj.id"
+                type="button"
+                :data-test="`project-chip-${proj.id}`"
+                @click="form.project_id = proj.id"
+                :class="[
+                  'min-h-[34px] px-3 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-1',
+                  Number(form.project_id) === Number(proj.id)
+                    ? 'bg-teal-600 text-white border-teal-600 shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-400'
+                ]"
+              >
+                <span>{{ proj.icon || '📁' }}</span>
+                <span>{{ proj.name }}</span>
+              </button>
             </div>
           </div>
 
-          <!-- URL -->
+          <!-- Title -->
           <div>
             <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-              رابط الدخول (URL)
+              الاسم / الموقع
+            </label>
+            <input
+              v-model="form.title"
+              type="text"
+              data-test="credential-title-input"
+              placeholder="مثال: Hostinger، WordPress، لوحة التحكم (أو يُؤخذ تلقائياً من اللينك)"
+              class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+
+          <!-- Link (URL) + Quick-Pick Previous Links List -->
+          <div class="space-y-2">
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300">
+              اللينك (URL)
             </label>
             <input
               v-model="form.url"
               type="text"
               dir="ltr"
-              placeholder="https://example.com/admin"
+              data-test="credential-url-input"
+              placeholder="https://example.com/login"
               class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-left"
             />
+
+            <!-- Ready List of Previous Links -->
+            <div v-if="filteredPreviousLinks.length > 0" class="space-y-1.5" data-test="previous-links-list">
+              <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                ⚡ روابط سابقة جاهزة (اضغط للاختيار السريع):
+              </div>
+              <div class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                <button
+                  v-for="item in filteredPreviousLinks"
+                  :key="item.url"
+                  type="button"
+                  data-test="previous-link-chip"
+                  @click="applyPreviousLink(item)"
+                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/50 text-[11px] font-bold text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition cursor-pointer max-w-full"
+                  :title="item.url"
+                >
+                  <span>🔗</span>
+                  <span class="truncate max-w-[180px]" dir="ltr">{{ item.host }}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <!-- Username & Email -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-                اسم المستخدم (Username)
-              </label>
-              <input
-                v-model="form.username"
-                type="text"
-                dir="ltr"
-                placeholder="admin"
-                class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-left"
-              />
-            </div>
-
-            <div>
-              <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-                البريد الإلكتروني (Email)
-              </label>
-              <input
-                v-model="form.email"
-                type="text"
-                dir="ltr"
-                placeholder="admin@domain.com"
-                class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-left"
-              />
-            </div>
+          <!-- Username -->
+          <div>
+            <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
+              اليوزر نيم (Username / Email)
+            </label>
+            <input
+              v-model="form.username"
+              type="text"
+              dir="ltr"
+              data-test="credential-username-input"
+              placeholder="admin@example.com"
+              class="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-left"
+            />
           </div>
 
           <!-- Password + Show/Hide + Generate -->
           <div>
             <div class="flex items-center justify-between mb-1">
               <label class="text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                كلمة المرور / المفتاح السري
+                الباسورد (Password)
               </label>
               <button
                 type="button"
                 @click="generateStrongPassword"
                 class="text-[11px] font-bold text-teal-600 dark:text-teal-400 hover:underline cursor-pointer"
               >
-                🎲 توليد كلمة مرور قوية
+                🎲 توليد باسورد قوي
               </button>
             </div>
             <div class="relative flex items-center gap-1.5">
@@ -1098,6 +1149,7 @@ onUnmounted(() => {
                 :type="showFormPassword ? 'text' : 'password'"
                 dir="ltr"
                 autocomplete="new-password"
+                data-test="credential-password-input"
                 placeholder="••••••••••••"
                 class="flex-1 min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500 text-left"
               />
@@ -1111,23 +1163,23 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Notes -->
+          <!-- Notes (optional) -->
           <div>
             <label class="block text-xs font-extrabold text-slate-700 dark:text-slate-300 mb-1">
-              ملاحظات إضافية (IP، Port، تفاصيل 2FA، أكواد استرداد...)
+              ملاحظات (اختياري)
             </label>
-            <textarea
+            <input
               v-model="form.notes"
-              rows="3"
-              placeholder="أي ملاحظات أو تفاصيل إضافية مهمة للدخول..."
-              class="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
-            ></textarea>
+              type="text"
+              placeholder="أي ملاحظة سريعة (اختياري)..."
+              class="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
           </div>
 
           <!-- Pin checkbox -->
           <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
             <input v-model="form.is_pinned" type="checkbox" class="rounded accent-teal-600 w-4 h-4" />
-            <span>📌 تثبيت في أعلى القائمة وإظهاره على واجهة المشروع</span>
+            <span>📌 تثبيت في أعلى القائمة وعلى واجهة المشروع</span>
           </label>
         </div>
 
@@ -1141,7 +1193,7 @@ onUnmounted(() => {
           </button>
           <button
             type="submit"
-            :disabled="!form.title.trim() || isSaving"
+            :disabled="!canSubmitForm || isSaving"
             data-test="save-credential-btn"
             class="min-h-[44px] px-6 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white text-xs sm:text-sm font-extrabold disabled:opacity-50 transition cursor-pointer"
           >

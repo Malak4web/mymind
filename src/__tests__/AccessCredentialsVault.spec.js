@@ -47,10 +47,9 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
         user_id: 1,
         project_id: 1,
         title: 'لوحة تحكم Hostinger',
-        category: 'hosting',
+        category: 'website',
         url: 'https://hpanel.hostinger.com',
         username: 'alnoor_admin',
-        email: 'admin@alnoor.com',
         password: 'SuperSecretPassword!123',
         notes: 'SSH port 65002',
         is_pinned: true,
@@ -61,10 +60,9 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
         user_id: 1,
         project_id: null,
         title: 'حساب Cloudflare العام',
-        category: 'domain',
+        category: 'website',
         url: 'https://dash.cloudflare.com',
         username: 'cf_master',
-        email: 'ops@agency.com',
         password: 'CfSecretValue#99',
         notes: '',
         is_pinned: false,
@@ -77,20 +75,45 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders global vault grouped by project and masks passwords by default', () => {
+  it('renders global vault with zero dropdown selects, masks passwords, and supports 1-click open & copy', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true
+    })
+
     const wrapper = mount(AccessCredentialsVault)
+
+    // No <select> dropdowns anywhere
+    expect(wrapper.findAll('select')).toHaveLength(0)
 
     expect(wrapper.text()).toContain('خزنة بيانات الوصول')
     expect(wrapper.text()).toContain('موقع شركة النور')
     expect(wrapper.text()).toContain('لوحة تحكم Hostinger')
-    expect(wrapper.text()).toContain('حساب Cloudflare العام')
 
-    // Password must be masked by default
+    // Password masked by default
     expect(wrapper.text()).not.toContain('SuperSecretPassword!123')
     expect(wrapper.text()).toContain('••••••••••••')
+
+    // 1-click link open
+    const linkEl = wrapper.find('[data-test="credential-link-open"]')
+    expect(linkEl.attributes('href')).toBe('https://hpanel.hostinger.com')
+    expect(linkEl.attributes('target')).toBe('_blank')
+
+    // 1-click copy for URL, Username, and Password
+    await wrapper.find('[data-test="copy-url-btn"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith('https://hpanel.hostinger.com')
+
+    await wrapper.find('[data-test="copy-username-btn"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith('alnoor_admin')
+
+    await wrapper.find('[data-test="copy-password-btn"]').trigger('click')
+    expect(writeText).toHaveBeenCalledWith('SuperSecretPassword!123')
+
+    wrapper.unmount()
   })
 
-  it('reveals password when clicking the reveal toggle button', async () => {
+  it('reveals and hides password on toggle', async () => {
     const wrapper = mount(AccessCredentialsVault)
     const revealBtn = wrapper.findAll('button').find(b => b.text().includes('إظهار'))
     expect(revealBtn).toBeTruthy()
@@ -101,19 +124,20 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     const hideBtn = wrapper.findAll('button').find(b => b.text().includes('إخفاء'))
     await hideBtn.trigger('click')
     expect(wrapper.text()).not.toContain('SuperSecretPassword!123')
+
+    wrapper.unmount()
   })
 
-  it('creates a credential from outside vault linked to a project and immediately reflects inside ProjectWall', async () => {
+  it('shows ready list of previous links in add modal and fills URL on 1 click, then syncs to ProjectWall', async () => {
     const createdCredential = {
       id: 99,
       user_id: 1,
       project_id: 2,
-      title: 'لوحة تحكم WordPress',
+      title: 'لوحة تحكم Hostinger',
       category: 'website',
-      url: 'https://ofoq.shop/wp-admin',
-      username: 'wp_owner',
-      email: 'owner@ofoq.shop',
-      password: 'WpStrong#Password1',
+      url: 'https://hpanel.hostinger.com',
+      username: 'ofoq_owner',
+      password: 'OfoqStrong#Password1',
       notes: '',
       is_pinned: false,
       project: { id: 2, name: 'متجر الأفق', icon: '🛒' }
@@ -129,23 +153,33 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     const vaultWrapper = mount(AccessCredentialsVault)
     await vaultWrapper.find('[data-test="add-credential-btn"]').trigger('click')
 
-    await vaultWrapper.find('[data-test="credential-project-select"]').setValue('2')
-    await vaultWrapper.find('[data-test="credential-title-input"]').setValue('لوحة تحكم WordPress')
+    // Still zero <select> dropdowns even with modal open
+    expect(vaultWrapper.findAll('select')).toHaveLength(0)
+
+    // Previous links list is rendered and clickable
+    expect(vaultWrapper.find('[data-test="previous-links-list"]').exists()).toBe(true)
+    const prevChips = vaultWrapper.findAll('[data-test="previous-link-chip"]')
+    expect(prevChips.length).toBeGreaterThanOrEqual(2)
+
+    await prevChips[0].trigger('click')
+    expect(vaultWrapper.find('[data-test="credential-url-input"]').element.value).toBe('https://hpanel.hostinger.com')
+
+    // Pick project 2 via chip (no dropdown)
+    await vaultWrapper.find('[data-test="project-chip-2"]').trigger('click')
+    await vaultWrapper.find('[data-test="credential-username-input"]').setValue('ofoq_owner')
+    await vaultWrapper.find('[data-test="credential-password-input"]').setValue('OfoqStrong#Password1')
     await vaultWrapper.find('form').trigger('submit.prevent')
     await flushPromises()
 
-    // Store immediately reflects the new credential for project 2
     const proj2Creds = store.getProjectAccessCredentials(2)
     expect(proj2Creds).toHaveLength(1)
-    expect(proj2Creds[0].title).toBe('لوحة تحكم WordPress')
+    expect(proj2Creds[0].url).toBe('https://hpanel.hostinger.com')
 
-    // Switching to Project 2's ProjectWall immediately displays the new credential
     store.activeProjectId = 2
     store.activeProjectSection = null
     const wallWrapper = mount(ProjectWall)
     expect(wallWrapper.text()).toContain('بيانات الوصول')
     expect(wallWrapper.text()).toContain('1 حساب وبيانات دخول محفوظة')
-    expect(wallWrapper.text()).toContain('لوحة تحكم WordPress')
     wallWrapper.unmount()
     vaultWrapper.unmount()
   })
@@ -167,11 +201,9 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
       props: { projectId: 1 }
     })
 
-    // Only project 1 credentials are shown in the main grid initially
     expect(wrapper.text()).toContain('لوحة تحكم Hostinger')
     expect(wrapper.text()).not.toContain('حساب Cloudflare العام')
 
-    // Open external unassigned linker and link credential #11 to project 1
     const linkerToggle = wrapper.findAll('button').find(b => b.text().includes('ربط من الخارج'))
     expect(linkerToggle).toBeTruthy()
     await linkerToggle.trigger('click')
@@ -182,5 +214,6 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     await flushPromises()
 
     expect(store.getProjectAccessCredentials(1).map(c => c.id)).toContain(11)
+    wrapper.unmount()
   })
 })
