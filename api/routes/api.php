@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\AccessCredentialController;
 use App\Http\Controllers\AttachmentController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CustomFieldController;
@@ -212,4 +213,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/social/settings', [SocialMediaController::class, 'getSettings']);
     Route::post('/social/settings', [SocialMediaController::class, 'saveSettings']);
+
+    // Access Credentials Vault routes (بيانات الوصول)
+    Route::get('/access-credentials', [AccessCredentialController::class, 'index']);
+    Route::post('/access-credentials', [AccessCredentialController::class, 'store']);
+    Route::put('/access-credentials/{id}', [AccessCredentialController::class, 'update']);
+    Route::delete('/access-credentials/{id}', [AccessCredentialController::class, 'destroy']);
 });

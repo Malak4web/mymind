@@ -64,6 +64,10 @@ export const store = reactive({
 
   // Social Media Management State (إدارة السوشيال ميديا - خاص بكل مستخدم)
   socialAccounts: [],
+
+  // Access Credentials Vault State (بيانات الوصول - غير مخزنة في localStorage لأمان كلمات المرور)
+  accessCredentials: [],
+  accessCredentialsLoading: false,
   socialPosts: [],
   socialLastSyncedAt: null,
   activeSocialProjectFilter: 'all', // 'all' | 'unassigned' | number
@@ -245,6 +249,7 @@ export const store = reactive({
         await this.loadSocialPosts()
         await this.loadSocialSettings()
         await this.loadSocialSummary()
+        await this.loadAccessCredentials()
         this.startRealtimeSync()
         this._startReminderEngine()
       } else {
@@ -292,6 +297,7 @@ export const store = reactive({
     this.dailyTasks = []
     this.socialAccounts = []
     this.socialPosts = []
+    this.accessCredentials = []
     this.socialLastSyncedAt = null
     this.activeSocialProjectFilter = 'all'
     this.socialAnalytics = {
@@ -3116,6 +3122,9 @@ export const store = reactive({
         this.loadSocialPosts(true)
         this.loadSocialSummary()
         break
+      case 'access_credentials':
+        this.loadAccessCredentials(true)
+        break
       default:
         console.log(`[Pusher] نوع غير معروف: ${type}`)
     }
@@ -5448,6 +5457,205 @@ export const store = reactive({
       console.error('فشل تحميل ملخص السوشيال ميديا', e)
     }
     return null
+  },
+
+  // ============================================================================
+  // Access Credentials Vault (خزنة بيانات الوصول)
+  // ============================================================================
+  _accessCredentialsPending: 0,
+
+  _sortAccessCredentials(list) {
+    return [...(list || [])].sort((a, b) => {
+      const pinDiff = (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0)
+      if (pinDiff !== 0) return pinDiff
+      const orderDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0)
+      if (orderDiff !== 0) return orderDiff
+      const timeA = a.updated_at ? new Date(a.updated_at).getTime() : 0
+      const timeB = b.updated_at ? new Date(b.updated_at).getTime() : 0
+      return timeB - timeA
+    })
+  },
+
+  async loadAccessCredentials(isSilent = false) {
+    if (!this.token) return this.accessCredentials
+    if (this._accessCredentialsPending > 0 && isSilent) return this.accessCredentials
+
+    if (!isSilent) this.accessCredentialsLoading = true
+    try {
+      const res = await fetch(`${this.apiBase}/access-credentials`, {
+        headers: this.getAuthHeaders()
+      })
+      if (res.ok) {
+        const data = await res.json()
+        if (Array.isArray(data)) {
+          this.accessCredentials = this._sortAccessCredentials(data)
+          return this.accessCredentials
+        }
+      }
+    } catch (e) {
+      if (!isSilent) console.error('فشل تحميل بيانات الوصول', e)
+    } finally {
+      if (!isSilent) this.accessCredentialsLoading = false
+    }
+    return this.accessCredentials
+  },
+
+  async createAccessCredential(payload) {
+    if (!payload || !payload.title?.trim()) return null
+
+    const body = {
+      title: payload.title.trim(),
+      project_id: payload.project_id ? Number(payload.project_id) : null,
+      category: payload.category || 'website',
+      url: payload.url?.trim() || null,
+      username: payload.username?.trim() || null,
+      email: payload.email?.trim() || null,
+      password: payload.password || null,
+      notes: payload.notes?.trim() || null,
+      is_pinned: Boolean(payload.is_pinned),
+    }
+
+    this._accessCredentialsPending++
+    try {
+      const res = await fetch(`${this.apiBase}/access-credentials`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(body)
+      })
+      if (res.ok) {
+        const created = await res.json()
+        const next = [created, ...(this.accessCredentials || []).filter(c => Number(c.id) !== Number(created.id))]
+        this.accessCredentials = this._sortAccessCredentials(next)
+        if (typeof this.toastSuccess === 'function') {
+          const projName = created.project?.name || (created.project_id ? this.projects.find(p => Number(p.id) === Number(created.project_id))?.name : null)
+          this.toastSuccess(projName ? `تم حفظ بيانات الوصول وربطها بمشروع "${projName}"` : 'تم حفظ بيانات الوصول بنجاح')
+        }
+        return created
+      }
+      if (typeof this.toastError === 'function') {
+        this.toastError('تعذر حفظ بيانات الوصول، يرجى المحاولة مرة أخرى')
+      }
+    } catch (e) {
+      console.error('فشل إنشاء بيانات الوصول', e)
+      if (typeof this.toastError === 'function') {
+        this.toastError('حدث خطأ في الاتصال أثناء حفظ بيانات الوصول')
+      }
+    } finally {
+      this._accessCredentialsPending = Math.max(0, this._accessCredentialsPending - 1)
+    }
+    return null
+  },
+
+  async updateAccessCredential(id, payload) {
+    const numId = Number(id)
+    const prevList = (this.accessCredentials || []).map(c => ({ ...c }))
+    const idx = prevList.findIndex(c => Number(c.id) === numId)
+
+    const body = {}
+    if (payload.title !== undefined) body.title = payload.title.trim()
+    if (payload.project_id !== undefined) body.project_id = payload.project_id ? Number(payload.project_id) : null
+    if (payload.category !== undefined) body.category = payload.category
+    if (payload.url !== undefined) body.url = payload.url?.trim() || null
+    if (payload.username !== undefined) body.username = payload.username?.trim() || null
+    if (payload.email !== undefined) body.email = payload.email?.trim() || null
+    if (payload.password !== undefined) body.password = payload.password || null
+    if (payload.notes !== undefined) body.notes = payload.notes?.trim() || null
+    if (payload.is_pinned !== undefined) body.is_pinned = Boolean(payload.is_pinned)
+
+    // Optimistic update so linked project views reflect immediately
+    if (idx !== -1) {
+      const next = [...this.accessCredentials]
+      const targetProject = body.project_id !== undefined
+        ? (body.project_id ? (this.projects || []).find(p => Number(p.id) === Number(body.project_id)) || null : null)
+        : next[idx].project
+      next[idx] = {
+        ...next[idx],
+        ...body,
+        project: targetProject ? { id: targetProject.id, name: targetProject.name, icon: targetProject.icon, accent_color: targetProject.accentColor || targetProject.accent_color } : null,
+      }
+      this.accessCredentials = this._sortAccessCredentials(next)
+    }
+
+    this._accessCredentialsPending++
+    try {
+      const res = await fetch(`${this.apiBase}/access-credentials/${numId}`, {
+        method: 'PUT',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify(body)
+      })
+      if (res.ok) {
+        const updated = await res.json()
+        const freshIdx = (this.accessCredentials || []).findIndex(c => Number(c.id) === numId)
+        if (freshIdx !== -1) {
+          const next = [...this.accessCredentials]
+          next[freshIdx] = updated
+          this.accessCredentials = this._sortAccessCredentials(next)
+        } else {
+          this.accessCredentials = this._sortAccessCredentials([updated, ...(this.accessCredentials || [])])
+        }
+        return updated
+      }
+      this.accessCredentials = prevList
+      if (typeof this.toastError === 'function') {
+        this.toastError('تعذر تحديث بيانات الوصول')
+      }
+    } catch (e) {
+      console.error('فشل تحديث بيانات الوصول', e)
+      this.accessCredentials = prevList
+      if (typeof this.toastError === 'function') {
+        this.toastError('حدث خطأ في الاتصال أثناء التحديث')
+      }
+    } finally {
+      this._accessCredentialsPending = Math.max(0, this._accessCredentialsPending - 1)
+    }
+    return null
+  },
+
+  async assignAccessCredentialToProject(id, projectId) {
+    const normalizedProjectId = projectId ? Number(projectId) : null
+    const updated = await this.updateAccessCredential(id, { project_id: normalizedProjectId })
+    if (updated && typeof this.toastSuccess === 'function') {
+      const projName = updated.project?.name || (normalizedProjectId ? this.projects.find(p => Number(p.id) === normalizedProjectId)?.name : null)
+      this.toastSuccess(projName ? `تم ربط الحساب بمشروع "${projName}" مباشرة` : 'تم فك ربط الحساب من المشروع')
+    }
+    return updated
+  },
+
+  async deleteAccessCredential(id) {
+    const numId = Number(id)
+    const prevList = [...(this.accessCredentials || [])]
+    this.accessCredentials = prevList.filter(c => Number(c.id) !== numId)
+
+    this._accessCredentialsPending++
+    try {
+      const res = await fetch(`${this.apiBase}/access-credentials/${numId}`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders()
+      })
+      if (res.ok) {
+        if (typeof this.toastSuccess === 'function') {
+          this.toastSuccess('تم حذف بيانات الوصول')
+        }
+        return true
+      }
+      this.accessCredentials = prevList
+      if (typeof this.toastError === 'function') {
+        this.toastError('تعذر حذف بيانات الوصول')
+      }
+    } catch (e) {
+      console.error('فشل حذف بيانات الوصول', e)
+      this.accessCredentials = prevList
+    } finally {
+      this._accessCredentialsPending = Math.max(0, this._accessCredentialsPending - 1)
+    }
+    return false
+  },
+
+  getProjectAccessCredentials(projectId) {
+    if (projectId === null || projectId === undefined || projectId === 'unassigned') {
+      return (this.accessCredentials || []).filter(c => c.project_id === null || c.project_id === undefined)
+    }
+    return (this.accessCredentials || []).filter(c => Number(c.project_id) === Number(projectId))
   }
 })
 

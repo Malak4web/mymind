@@ -11,7 +11,7 @@ class Project extends Model
 {
     use SoftDeletes;
 
-    public const DEFAULT_MODULES = ['ai_context', 'tasks', 'knowledge', 'resources'];
+    public const DEFAULT_MODULES = ['ai_context', 'tasks', 'knowledge', 'resources', 'access'];
 
     protected $fillable = [
         'user_id',
@@ -109,5 +109,10 @@ class Project extends Model
     public function socialAccounts(): HasMany
     {
         return $this->hasMany(SocialAccount::class);
+    }
+
+    public function accessCredentials(): HasMany
+    {
+        return $this->hasMany(AccessCredential::class);
     }
 }

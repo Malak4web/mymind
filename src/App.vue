@@ -25,6 +25,7 @@ const Settings = defineAsyncComponent(() => import('./components/Settings.vue'))
 const DailyRoutines = defineAsyncComponent(() => import('./components/DailyRoutines.vue'))
 const HabitDetail = defineAsyncComponent(() => import('./components/HabitDetail.vue'))
 const SocialMediaBoard = defineAsyncComponent(() => import('./components/SocialMediaBoard.vue'))
+const AccessCredentialsVault = defineAsyncComponent(() => import('./components/AccessCredentialsVault.vue'))
 
 const activeHabitId = ref(null)
 const showMobileProjectsSheet = ref(false)
@@ -109,18 +110,26 @@ const handleGlobalKeyDown = (e) => {
       setView('calendar')
     } else if (e.key === '4') {
       setView('social')
+    } else if (e.key === '5') {
+      setView('access')
     }
   }
 }
 
 const quickSearchResults = computed(() => {
   const q = quickSearchQuery.value.trim().toLowerCase()
-  if (!q) return { tasks: [], projects: [] }
+  if (!q) return { tasks: [], projects: [], credentials: [] }
 
   const matchedProjects = store.projects.filter(p => !p.isDeleted && p.name.toLowerCase().includes(q))
   const matchedTasks = store.tasks.filter(t => t.title.toLowerCase().includes(q) || (t.description && t.description.toLowerCase().includes(q)))
+  const matchedCredentials = (store.accessCredentials || []).filter(c =>
+    (c.title && c.title.toLowerCase().includes(q)) ||
+    (c.url && c.url.toLowerCase().includes(q)) ||
+    (c.username && c.username.toLowerCase().includes(q)) ||
+    (c.email && c.email.toLowerCase().includes(q))
+  )
 
-  return { projects: matchedProjects.slice(0, 5), tasks: matchedTasks.slice(0, 8) }
+  return { projects: matchedProjects.slice(0, 5), tasks: matchedTasks.slice(0, 8), credentials: matchedCredentials.slice(0, 5) }
 })
 
 const selectSearchResult = (item, type) => {
@@ -133,12 +142,22 @@ const selectSearchResult = (item, type) => {
       store.openProjectWall(item.projectId, 'tasks')
     }
     store.openTaskInspector(item.id)
+  } else if (type === 'credential') {
+    if (item.project_id) {
+      store.openProjectWall(item.project_id, 'access')
+    } else {
+      setView('access')
+    }
   }
 }
 
 const triggerQuickCreate = () => {
   if (store.activeView === 'social') {
     window.dispatchEvent(new CustomEvent('open-social-composer'))
+    return
+  }
+  if (store.activeView === 'access') {
+    window.dispatchEvent(new CustomEvent('open-access-creator'))
     return
   }
   store.openQuickCapture(store.activeView === 'project' ? store.activeProjectId : null)
@@ -205,6 +224,8 @@ const setView = (view) => {
     }
   } else if (view === 'social') {
     window.location.hash = '#social'
+  } else if (view === 'access') {
+    window.location.hash = '#access'
   } else if (view === 'settings') {
     window.location.hash = '#settings-users'
   } else if (view === 'calendar') {
@@ -263,6 +284,8 @@ const handleHashChange = () => {
     store.activeView = 'routines'
   } else if (hash === '#social' || hash === '#social-media') {
     store.activeView = 'social'
+  } else if (hash === '#access' || hash === '#vault') {
+    store.activeView = 'access'
   } else if (hash === '#calendar') {
     store.activeView = 'calendar'
   } else if (hash === '#home' || hash === '') {
@@ -395,6 +418,10 @@ watch(() => store.projects.length, (newLen) => {
               <span>🚀</span>
               <span>السوشيال ميديا</span>
             </span>
+            <span v-else-if="store.activeView === 'access'" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border border-teal-200/60 dark:border-teal-800/50 whitespace-nowrap">
+              <span>🔐</span>
+              <span>بيانات الوصول</span>
+            </span>
             <div v-else-if="activeProject" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/60 max-w-[140px] sm:max-w-[180px] lg:max-w-[220px]">
               <span class="shrink-0 text-violet-500">📁</span>
               <span class="truncate">{{ activeProject.name }}</span>
@@ -471,6 +498,23 @@ watch(() => store.projects.length, (newLen) => {
                 <path stroke-linecap="round" stroke-linejoin="round" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
               </svg>
               <span>السوشيال</span>
+            </button>
+
+            <!-- Access Credentials Vault Tab -->
+            <button 
+              @click="setView('access')" 
+              :class="[
+                'px-3 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all duration-200 cursor-pointer flex items-center gap-1.5 min-h-[36px] btn-touch-active whitespace-nowrap',
+                store.activeView === 'access' 
+                  ? 'glass-tab-active text-teal-600 dark:text-teal-400 font-extrabold shadow-xs' 
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+              ]"
+              title="خزنة بيانات الوصول والحسابات"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z" />
+              </svg>
+              <span>بيانات الوصول</span>
             </button>
           </div>
         </div>
@@ -688,12 +732,14 @@ watch(() => store.projects.length, (newLen) => {
           title="تبديل المشروع النشط" aria-label="تبديل المشروع النشط"
         >
           <span v-if="store.activeView === 'social'" class="text-xs shrink-0">🚀</span>
+          <span v-else-if="store.activeView === 'access'" class="text-xs shrink-0">🔐</span>
           <svg v-else xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5 text-violet-500 dark:text-violet-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
           </svg>
           <span class="truncate min-w-0 text-center">
             {{
               store.activeView === 'social' ? 'السوشيال ميديا' :
+              store.activeView === 'access' ? 'بيانات الوصول' :
               store.activeView === 'routines' ? 'يومياتي والعادات' :
               store.activeView === 'settings' ? 'الإعدادات' :
               (activeProject?.name || store.activeProject?.name || 'جميع المشاريع')
@@ -773,9 +819,9 @@ watch(() => store.projects.length, (newLen) => {
         store.isFocusMode ? 'max-w-full w-full space-y-8' : 'grid grid-cols-1 md:grid-cols-12 gap-6 items-start xl:grid-cols-12'
       ]">
         
-        <!-- Left Sidebar: Project Settings (hidden on Bento Home, Project Wall, settings, routines, social) -->
+        <!-- Left Sidebar: Project Settings (hidden on Bento Home, Project Wall, settings, routines, social, access) -->
         <div 
-          v-if="!store.isFocusMode && !['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)" 
+          v-if="!store.isFocusMode && !['home', 'project', 'settings', 'routines', 'social', 'access'].includes(store.activeView)" 
           :class="[
             'hidden md:block transition-all duration-300',
             store.isSidebarCollapsed ? 'xl:col-span-1 md:col-span-2' : 'xl:col-span-3 md:col-span-4'
@@ -788,7 +834,7 @@ watch(() => store.projects.length, (newLen) => {
         <div :class="[
           store.isFocusMode 
             ? 'w-full space-y-8' 
-            : ['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)
+            : ['home', 'project', 'settings', 'routines', 'social', 'access'].includes(store.activeView)
               ? 'md:col-span-12' 
               : (store.isSidebarCollapsed && !store.isInspectorOpen) 
                 ? 'xl:col-span-11 md:col-span-10' 
@@ -809,7 +855,7 @@ watch(() => store.projects.length, (newLen) => {
           </div>
           <div v-else :class="[
             'glass-card rounded-3xl transition-all duration-500',
-            (store.activeView === 'routines' || store.activeView === 'social') ? 'p-1 sm:p-4 border-0 shadow-none bg-transparent dark:bg-transparent backdrop-blur-none' : 'p-2 sm:p-6',
+            (store.activeView === 'routines' || store.activeView === 'social' || store.activeView === 'access') ? 'p-1 sm:p-4 border-0 shadow-none bg-transparent dark:bg-transparent backdrop-blur-none' : 'p-2 sm:p-6',
             store.isFocusMode 
               ? 'shadow-2xl shadow-violet-500/[0.02] border-violet-500/20 dark:border-violet-900/35 ring-1 ring-violet-500/10' 
               : 'shadow-glass-md'
@@ -824,6 +870,9 @@ watch(() => store.projects.length, (newLen) => {
             <div v-else-if="store.activeView === 'social'">
               <SocialMediaBoard />
             </div>
+            <div v-else-if="store.activeView === 'access'">
+              <AccessCredentialsVault />
+            </div>
 
             <div v-else-if="!activeProject" class="text-center py-24 text-sm text-slate-500 italic font-medium">
               يرجى إنشاء مشروع جديد أو استعادته من سلة المهملات لبدء تخطيط المهام.
@@ -836,7 +885,7 @@ watch(() => store.projects.length, (newLen) => {
           </div>
 
           <!-- Project Documents and Notes Block - Legacy views only (now integrated inside ProjectWall) -->
-          <div class="space-y-3.5" v-if="activeProject && !['home', 'project', 'settings', 'routines', 'social'].includes(store.activeView)">
+          <div class="space-y-3.5" v-if="activeProject && !['home', 'project', 'settings', 'routines', 'social', 'access'].includes(store.activeView)">
             <ProjectDocuments :key="store.activeProjectId" />
           </div>
 
@@ -926,7 +975,24 @@ watch(() => store.projects.length, (newLen) => {
               </div>
             </div>
 
-            <div v-if="quickSearchQuery && quickSearchResults.projects.length === 0 && quickSearchResults.tasks.length === 0" class="py-8 text-center text-xs text-slate-400 italic">
+            <!-- Access Credentials Search Results -->
+            <div v-if="quickSearchResults.credentials.length > 0">
+              <span class="text-[10px] font-extrabold text-slate-400 block mb-1">بيانات الوصول</span>
+              <div 
+                v-for="c in quickSearchResults.credentials" 
+                :key="'cred-' + c.id"
+                @click="selectSearchResult(c, 'credential')"
+                class="p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer flex items-center justify-between transition text-xs"
+              >
+                <div class="flex flex-col">
+                  <span class="font-bold text-slate-800 dark:text-slate-200">🔐 {{ c.title }}</span>
+                  <span class="text-[10px] text-slate-400">{{ c.username || c.email || c.url || 'بيانات دخول' }}</span>
+                </div>
+                <span class="text-[10px] text-teal-600 dark:text-teal-400 font-bold">فتح ↗</span>
+              </div>
+            </div>
+
+            <div v-if="quickSearchQuery && quickSearchResults.projects.length === 0 && quickSearchResults.tasks.length === 0 && quickSearchResults.credentials.length === 0" class="py-8 text-center text-xs text-slate-400 italic">
               لم يتم العثور على أي نتائج مطابقة لـ "{{ quickSearchQuery }}"
             </div>
           </div>
@@ -1096,6 +1162,17 @@ watch(() => store.projects.length, (newLen) => {
                 <span class="text-xs font-bold text-slate-800 dark:text-slate-200">إدارة السوشيال ميديا</span>
               </div>
               <span class="text-[11px] font-bold text-violet-600 dark:text-violet-400">جدولة ونشر</span>
+            </button>
+
+            <button 
+              @click="setView('access'); showMobileMoreSheet = false" 
+              class="p-3.5 rounded-2xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200/70 dark:border-teal-800/40 text-right flex items-center justify-between col-span-2 cursor-pointer"
+            >
+              <div class="flex items-center gap-2">
+                <span class="text-base">🔐</span>
+                <span class="text-xs font-bold text-slate-800 dark:text-slate-200">خزنة بيانات الوصول</span>
+              </div>
+              <span class="text-[11px] font-bold text-teal-600 dark:text-teal-400">الحسابات والمشاريع</span>
             </button>
 
             <button 

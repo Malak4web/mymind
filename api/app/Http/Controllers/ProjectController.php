@@ -150,6 +150,9 @@ class ProjectController extends Controller
             $pData['social_accounts_count'] = \App\Models\SocialAccount::where('user_id', $user->id)
                 ->where('project_id', $p->id)
                 ->count();
+            $pData['access_credentials_count'] = Schema::hasTable('access_credentials')
+                ? \App\Models\AccessCredential::where('project_id', $p->id)->count()
+                : 0;
 
             return $pData;
         });

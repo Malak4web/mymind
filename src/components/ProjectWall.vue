@@ -7,6 +7,7 @@ import SubtasksList from './SubtasksList.vue'
 import SocialMediaBoard from './SocialMediaBoard.vue'
 
 const ProjectDocuments = defineAsyncComponent(() => import('./ProjectDocuments.vue'))
+const AccessCredentialsVault = defineAsyncComponent(() => import('./AccessCredentialsVault.vue'))
 
 const emit = defineEmits(['back-home'])
 
@@ -38,6 +39,13 @@ const ALL_MODULES = [
     subtitle: 'الهوست، GitHub، Figma، Drive، بيانات سريعة',
     icon: '🔗',
     accent: 'emerald'
+  },
+  {
+    id: 'access',
+    title: 'بيانات الوصول',
+    subtitle: 'حسابات الدخول، السيرفرات، لوحات التحكم، والمفاتيح',
+    icon: '🔐',
+    accent: 'teal'
   },
   {
     id: 'social',
@@ -97,7 +105,7 @@ const activeSection = computed({
 const enabledModules = computed(() => {
   const mods = project.value?.modules
   if (Array.isArray(mods) && mods.length > 0) return mods
-  return ['ai_context', 'tasks', 'knowledge', 'resources']
+  return ['ai_context', 'tasks', 'knowledge', 'resources', 'access']
 })
 
 const isModuleEnabled = (id) => enabledModules.value.includes(id)
@@ -142,6 +150,18 @@ const projectResources = computed(() =>
 
 const pinnedResources = computed(() =>
   projectResources.value.filter(r => r.pinned !== false).slice(0, 4)
+)
+
+const projectAccessCredentials = computed(() => {
+  if (!project.value) return []
+  if (typeof store.getProjectAccessCredentials === 'function') {
+    return store.getProjectAccessCredentials(project.value.id)
+  }
+  return (store.accessCredentials || []).filter(c => Number(c.project_id) === Number(project.value.id))
+})
+
+const previewAccessCredentials = computed(() =>
+  projectAccessCredentials.value.slice(0, 3)
 )
 
 const currentSectionMeta = computed(() =>
@@ -556,6 +576,40 @@ watch(activeSection, (sec) => {
           </div>
         </article>
 
+        <!-- 4.5 Access Credentials Wall Card (بيانات الوصول) -->
+        <article
+          v-if="isModuleEnabled('access')"
+          @click="openSection('access')"
+          class="bg-white dark:bg-slate-900 border border-teal-200/80 dark:border-teal-800/50 rounded-3xl p-4 sm:p-5 hover:shadow-md active:scale-[0.99] transition cursor-pointer flex flex-col justify-between gap-3"
+        >
+          <div class="space-y-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="w-9 h-9 rounded-2xl bg-teal-100 dark:bg-teal-950/70 flex items-center justify-center text-lg">🔐</span>
+                <div>
+                  <h2 class="text-sm sm:text-base font-black text-slate-900 dark:text-white">بيانات الوصول</h2>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">{{ projectAccessCredentials.length }} حساب وبيانات دخول محفوظة</p>
+                </div>
+              </div>
+              <span class="text-xs font-bold text-teal-600 dark:text-teal-400">إدارة ←</span>
+            </div>
+
+            <div v-if="previewAccessCredentials.length > 0" class="flex flex-wrap gap-1.5">
+              <span
+                v-for="cred in previewAccessCredentials"
+                :key="`cred-${cred.id}`"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/50 text-xs font-bold text-teal-800 dark:text-teal-200 max-w-full"
+              >
+                <span>🔑</span>
+                <span class="truncate max-w-[150px]">{{ cred.title }}</span>
+              </span>
+            </div>
+            <p v-else class="text-xs text-slate-400 bg-slate-50/70 dark:bg-slate-800/40 rounded-2xl p-3">
+              احفظ حسابات الدخول للاستضافة، لوحة التحكم، الإيميلات والمفاتيح بشكل منظم ومشفّر.
+            </p>
+          </div>
+        </article>
+
         <!-- 5. Social Media Wall Card (Optional Module) -->
         <article
           v-if="isModuleEnabled('social')"
@@ -804,6 +858,11 @@ watch(activeSection, (sec) => {
       <div v-else class="text-center py-8 text-xs text-slate-400">
         مفيش روابط محفوظة للمشروع ده لسه.
       </div>
+    </section>
+
+    <!-- Section: Access Credentials Vault (بيانات الوصول) -->
+    <section v-else-if="activeSection === 'access'" class="space-y-4">
+      <AccessCredentialsVault :project-id="project.id" />
     </section>
 
     <!-- Section: Social Media (Persistent Bidirectional Channel Linker + Project-Scoped Board) -->

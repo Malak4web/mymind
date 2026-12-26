@@ -131,7 +131,7 @@ const toggleMore = () => {
       @click="toggleMore"
       :class="[
         'flex-1 min-h-[48px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl transition-all duration-200 cursor-pointer active-scale relative select-none',
-        showMoreSheet || ['settings', 'ideas', 'challenges', 'social'].includes(store.activeView)
+        showMoreSheet || ['settings', 'ideas', 'challenges', 'social', 'access'].includes(store.activeView)
           ? 'text-violet-700 dark:text-violet-400 font-extrabold bg-violet-50/80 dark:bg-violet-950/50'
           : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
       ]"
