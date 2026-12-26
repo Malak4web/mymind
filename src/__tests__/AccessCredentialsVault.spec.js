@@ -79,6 +79,7 @@ describe('AccessCredentialsVault & ProjectWall Access Integration', () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
+      writable: true,
       configurable: true
     })
 
